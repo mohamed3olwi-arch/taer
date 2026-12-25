@@ -3394,8 +3394,8 @@ function geomWalk(armLists, u, availW, availH, opts) {
   // كل الحواف بتبقى على مضاعفات u — مفيش إزاحة نص بلاطة في أي وصلة.
   const anchorFor = (key, cand) => {
     const base = {
-      right: { x: cx + 1, y: cy + 0.5 },
-      left: { x: cx, y: cy + 0.5 },
+      right: { x: cx + 1, y: cy + 1 },
+      left: { x: cx, y: cy + 1 },
       up: { x: cx + 0.5, y: cy },
       down: { x: cx + 0.5, y: cy + 2 },
     }[key];
@@ -3547,8 +3547,14 @@ function boardCheck() {
     if (vy > EPS && Math.abs(b2.left - a2.right) <= EPS) return { side: 'right', len: vy, off: Math.max(a2.top, b2.top) - a2.top };
     return null;
   };
-  let sideMulti = 0, halfOff = 0, centres = 0, halfGaps = 0;
+  let sideMulti = 0, halfOff = 0, centres = 0, halfGaps = 0, halfAllowed = 0;
   const sideBad = [], offBad = [], gapBad = [];
+  // إزاحة u/2 مسموحة في وصلة واحدة بس: البفة المركزية مع أول طوبة في الذراع الشمال أو اليمين
+  const lpNow = S_.lastPlaced || [];
+  const centreId = (lpNow.find((p) => p.arm === 'center') || {}).id;
+  const firstSide = new Set();
+  ['left', 'right'].forEach((k) => { const t = lpNow.find((p) => p.arm === k); if (t) firstSide.add(t.id); });
+  const halfAllowedPair = (ia, ib) => (ia === centreId && firstSide.has(ib)) || (ib === centreId && firstSide.has(ia));
   const tc = G.map(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
   for (let i = 0; i < G.length; i++) {
     for (let j = 0; j < G.length; j++) {
@@ -3557,7 +3563,10 @@ function boardCheck() {
       if (sh) {
         tc[i][sh.side]++;
         const rem = Math.abs(sh.off) % uDom;
-        if (Math.abs(rem - uDom / 2) < 1.5) { halfOff++; offBad.push(`${G[i].d.dataset.tile}/${sh.side}:${Math.round(sh.off)}px`); }
+        if (Math.abs(rem - uDom / 2) < 1.5) {
+          if (halfAllowedPair(G[i].d.dataset.tile, G[j].d.dataset.tile)) halfAllowed++;
+          else { halfOff++; offBad.push(`${G[i].d.dataset.tile}/${G[j].d.dataset.tile}/${sh.side}:${Math.round(sh.off)}px`); }
+        }
       } else {
         const ox = Math.min(G[i].r.right, G[j].r.right) - Math.max(G[i].r.left, G[j].r.left);
         const oy = Math.min(G[i].r.bottom, G[j].r.bottom) - Math.max(G[i].r.top, G[j].r.top);
@@ -3580,6 +3589,7 @@ function boardCheck() {
   out.stats.u = Math.round(uDom);
   out.stats.sideMulti = sideMulti;
   out.stats.halfOffsets = halfOff;
+  out.stats.halfOffsetsAllowed = halfAllowed;
   out.stats.centres = centres;
   out.stats.halfGaps = halfGaps;
   out.stats.skipped = doms.length - G.length;
