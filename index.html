@@ -257,9 +257,10 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .actions .btn{ flex:0 0 auto; }
 .actions .wide{ flex:1 1 100%; }
 .helper-bar{
-  display:flex; align-items:center; gap:8px; padding:8px 12px 0; flex-wrap:wrap; justify-content:center;
+  display:flex; align-items:center; gap:8px; padding:0; flex-wrap:nowrap; justify-content:center;
+  max-width:96vw;
 }
-.helper-bar .lbl{ font-size:12.5px; color:var(--gold); font-weight:700; width:100%; text-align:center; }
+.helper-bar .lbl{ font-size:11.5px; color:var(--gold); font-weight:700; width:auto; text-align:center; white-space:nowrap; }
 
 /* ---------- توست / مودال ---------- */
 .toast{
@@ -646,6 +647,10 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .side.top{ position:relative; }
 .side.top .pcard{ position:absolute; left:50%; transform:translateX(-50%); top:2px; margin:0; }
 .side.left, .side.right{ position:relative; }
+
+/* شاشة المساعدة (ادّيه طوبة / انزل أنا): أزرار صغيرة في الشريط السفلي، مش فوق اللوحة */
+.screen.game > #g-actions .helper-bar .seg{ display:flex; gap:6px; }
+.screen.game > #g-actions .helper-bar .seg button{ padding:6px 12px; font-size:12.5px; max-width:30vw; white-space:nowrap; }
 
 </style>
 <style>
@@ -894,9 +899,10 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .actions .btn{ flex:0 0 auto; }
 .actions .wide{ flex:1 1 100%; }
 .helper-bar{
-  display:flex; align-items:center; gap:8px; padding:8px 12px 0; flex-wrap:wrap; justify-content:center;
+  display:flex; align-items:center; gap:8px; padding:0; flex-wrap:nowrap; justify-content:center;
+  max-width:96vw;
 }
-.helper-bar .lbl{ font-size:12.5px; color:var(--gold); font-weight:700; width:100%; text-align:center; }
+.helper-bar .lbl{ font-size:11.5px; color:var(--gold); font-weight:700; width:auto; text-align:center; white-space:nowrap; }
 
 /* ---------- توست / مودال ---------- */
 .toast{
@@ -1283,6 +1289,10 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .side.top{ position:relative; }
 .side.top .pcard{ position:absolute; left:50%; transform:translateX(-50%); top:2px; margin:0; }
 .side.left, .side.right{ position:relative; }
+
+/* شاشة المساعدة (ادّيه طوبة / انزل أنا): أزرار صغيرة في الشريط السفلي، مش فوق اللوحة */
+.screen.game > #g-actions .helper-bar .seg{ display:flex; gap:6px; }
+.screen.game > #g-actions .helper-bar .seg button{ padding:6px 12px; font-size:12.5px; max-width:30vw; white-space:nowrap; }
 
 </style>
 </head>
@@ -2499,8 +2509,10 @@ class RoomManager {
     if (!t || t.done) return;
     const idx = t.pending ? t.pending.helper : t.turn;
     const seat = room.seats[idx];
-    if (!seat || (!seat.isBot && !seat.coverBot)) return;
-    const delay = 900 + randBelow(900);
+    // مرحلة الافتتاح: أول طوبة في كل اتجاه بتنزل لوحدها لكل اللاعبين (حتى البشري)
+    const autoOpen = !!(t.center && t.stage === 'open' && emptyArms(t).length > 0);
+    if (!seat || (!seat.isBot && !seat.coverBot && !autoOpen)) return;
+    const delay = autoOpen ? 850 : 900 + randBelow(900);
     room.botTimer = setTimeout(() => {
       const cur = room.game;
       if (!cur || cur.phase !== 'playing') return;
@@ -2508,8 +2520,14 @@ class RoomManager {
       if (!tt || tt.done) return;
       const i = tt.pending ? tt.pending.helper : tt.turn;
       const s = room.seats[i];
-      if (!s || (!s.isBot && !s.coverBot)) return;
-      const a = botAction(cur, i);
+      const autoNow = !!(tt.center && tt.stage === 'open' && emptyArms(tt).length > 0);
+      if (!s || (!s.isBot && !s.coverBot && !autoNow)) return;
+      let a = botAction(cur, i);
+      // في الافتتاح التلقائي مفيش إعلان طاير من غير طلب اللاعب
+      if (autoNow && a.type === 'declare') {
+        const mv = legalMoves(tt, i);
+        a = mv.length ? { type: 'place', tileId: mv[0].tileId, arm: mv[0].arm } : { type: 'pass' };
+      }
       try {
         if (a.type === 'declare') room.game = declareTayer(cur, i);
         else if (a.type === 'pass') room.game = passTurn(cur, i);
@@ -2579,6 +2597,9 @@ class RoomManager {
       dead: t.dead.length,
     };
     view.openEnds = openEnds(t);
+
+    // مرحلة الافتتاح التلقائي (أول طوبة في كل اتجاه من غير سؤال اللاعب)
+    view.autoOpen = !!(t.center && t.stage === 'open' && emptyArms(t).length > 0);
     view.lastEvents = g.log.slice(-8).map((e) => (e.type === 'give' ? { round: e.round, type: 'give', from: e.from, to: e.to } : e));
 
     if (seat) {
@@ -3825,7 +3846,7 @@ function renderBoard(v) {
   }).join('');
   // الشبح: نسخة شفافة من الطوبة المختارة في كل مكان قانوني
   let ghosts = '';
-  if (S_.sel && v.you && (v.you.isTurn || v.you.isHelper)) {
+  if (S_.sel && v.you && (v.you.isTurn || v.you.isHelper) && !isAutoOpen(v)) {
     const moves = (v.you.isHelper ? v.you.helperLegal : v.you.legal) || [];
     const opts = moves.filter((m) => m.tileId === S_.sel);
     const anyArm = opts.some((m) => m.anyArm);
@@ -4006,6 +4027,14 @@ function renderTurnLine(v) {
   }
 }
 
+// مرحلة الافتتاح التلقائي: بعد البف، أول طوبة في كل اتجاه بتنزل لوحدها
+function isAutoOpen(v) {
+  if (v && typeof v.autoOpen === 'boolean') return v.autoOpen;   // السيرفر هو المرجع
+  const t = v && v.table;
+  if (!t || !t.center || t.stage !== 'open') return false;
+  return (t.arms || []).some((a2) => !a2.tiles || !a2.tiles.length);
+}
+
 function renderHand(v) {
   const hand = (v.you && v.you.hand) || [];
   const box = $('g-hand');
@@ -4034,7 +4063,8 @@ function renderHand(v) {
     return openVals.some((x) => x === a2 || x === b2);
   };
   const playable = new Set();
-  if (isHelper ? S_.helpMode === 'play' : v.you.isTurn) moves.forEach((m) => { if (matchesOpen(m.tileId)) playable.add(m.tileId); });
+  const autoOpen = isAutoOpen(v);
+  if (!autoOpen && (isHelper ? S_.helpMode === 'play' : v.you.isTurn)) moves.forEach((m) => { if (matchesOpen(m.tileId)) playable.add(m.tileId); });
   if (isHelper && S_.helpMode === 'give') hand.forEach((id) => playable.add(id));
 
   const dimMode = (isHelper && S_.helpMode === 'play') || (!isHelper && v.you.isTurn);
@@ -4070,14 +4100,18 @@ function renderActions(v) {
       box.innerHTML = `<div class="helper-bar">
         <span class="lbl">ساعد ${esc(passer.name)}: اختار طوبة من إيدك</span>
         <div class="seg" id="helpmode">
-          <button data-hm="give" class="${S_.helpMode === 'give' ? 'on' : ''}">أديهاله</button>
-          <button data-hm="play" class="${S_.helpMode === 'play' ? 'on' : ''}">أنزل أنا</button>
+          <button data-hm="give" class="${S_.helpMode === 'give' ? 'on' : ''}">ادّيه طوبة</button>
+          <button data-hm="play" class="${S_.helpMode === 'play' ? 'on' : ''}">انزل أنا</button>
         </div>`;
     }
     bindActions(v);
     return;
   }
 
+  if (isAutoOpen(v)) {
+    box.innerHTML = '<span class="hint auto-open-hint">الافتتاح بيمشي لوحده — أول طوبة في كل اتجاه</span>';
+    return;
+  }
   if (!you.isTurn) { box.innerHTML = ''; return; }
 
   const noMoves = you.canPass || !(you.legal || []).length;
