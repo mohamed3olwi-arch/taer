@@ -1911,6 +1911,11 @@ function helpGive(game, helper, tileId) {
   const passer = t.pending.passer;
   g.log.push({ round: g.roundNo, type: 'give', from: helper, to: passer, tileId });
   t.pending = null;
+  // إكس بالتوزيع: لو اللي وزّع فضّى إيده، الجولة تخلص فورًا لصالحه زي ما نزّل آخر طوبة
+  if (hh.length === 0 || handSum(hh) === 0) {
+    g.log.push({ round: g.roundNo, type: 'ex', seat: helper, via: 'give', tileId });
+    return finishRound(g, { type: 'ex', seat: helper, tileId, via: 'give' });
+  }
   t.noProgress += 1;
   advanceTurn(g, { after: passer });
   return g;
@@ -3069,13 +3074,25 @@ async function quickMatch() {
 function scheduleAutoPlace(v) {
   if (S_.autoT) { clearTimeout(S_.autoT); S_.autoT = null; }
   if (!v || !v.you || !v.you.isTurn || v.status !== 'playing') return;
-  if (S_.sel) return;
-  if (isAutoOpen(v)) return;
   const t = v.table || {};
-  if (!t.center || t.done || t.pending) return;
+  const moves0 = (v.you && v.you.legal) || [];
+  // لوج التشخيص: بيسجّل كل نداء وسببه عشان نشوف في الجلسة الحقيقية ليه مش بيتفعّل
+  S_.autoDbg = S_.autoDbg || [];
+  const why = S_.sel ? 'sel' : !v.you.isTurn ? 'notTurn' : v.status !== 'playing' ? 'status:' + v.status
+    : t.done ? 'done' : t.pending ? 'pending' : moves0.length === 0 ? 'none' : moves0.length > 1 ? 'multi:' + moves0.length : 'ok';
+  const last = S_.autoDbg[S_.autoDbg.length - 1];
+  const sig = why + '|' + moves0.length;
+  if (!last || last.sig !== sig) {
+    S_.autoDbg.push({ at: Date.now(), sig, why, moves: moves0.length, sample: moves0.slice(0, 5).map((m) => m.tileId + ':' + (m.arm || '-')), center: !!t.center, ghosts: document.querySelectorAll('#g-board .ghost').length });
+    if (S_.autoDbg.length > 60) S_.autoDbg.shift();
+  }
+  if (S_.sel) return;
+  if (t.done || t.pending) return;
+  // الشرط: (طوبة، مكان) قانوني واحد بالظبط — مش طوبة واحدة في اليد بس.
+  // الافتتاح داخل في الحسبة: البف في النص مكانه واحد فينزل لوحده.
   const moves = v.you.legal || [];
-  const ids = [...new Set(moves.map((m) => m.tileId))];
-  if (ids.length !== 1) return;
+  if (moves.length !== 1) return;
+  const ids = [moves[0].tileId];
   const m = moves[0];
   const canT = v.you.canDeclare === true;
   const wait = canT ? 1500 : 260;
@@ -4620,7 +4637,7 @@ function boot() {
   }).catch(() => {});
 
   connect();
-  window.__tayer = { get view() { return S_.view; }, act, req, lobby, S: S_, render, quickMatch, show, renderReport, applySkin, boardCheck };
+  window.__tayer = { get view() { return S_.view; }, act, req, lobby, S: S_, render, quickMatch, show, renderReport, applySkin, boardCheck, scheduleAutoPlace };
 }
 
 boot();
