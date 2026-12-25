@@ -181,7 +181,7 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 
 .table-wrap{ flex:1 1 auto; min-height:0; padding:2px 8px 4px; display:flex; }
 .felt{
-  flex:1; border-radius:20px; position:relative; overflow:auto;
+  flex:1; border-radius:20px; position:relative; overflow:hidden;
   background:var(--felt-skin);
   box-shadow:inset 0 0 50px #00000077, 0 0 0 4px #4a3220, 0 0 0 6px #241708, 0 10px 26px #0009;
   display:flex; align-items:center; justify-content:center;
@@ -632,8 +632,11 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 }
 
 /* شبح الطوبة: نفس المقاس والمكان، شفاف وواضح إنه مش طوبة متلعبة */
-.domino.ghost{ opacity:.42; filter:saturate(.6); border:2px dashed #ffe08a; border-radius:6px; cursor:pointer; z-index:6; }
-.domino.ghost::after{ content:''; position:absolute; inset:0; border-radius:6px; box-shadow:0 0 0 2px #ffe08a66 inset; }
+.domino.ghost{ opacity:.62; border:3px dashed #ffe066; border-radius:8px; cursor:pointer; z-index:6;
+  background:rgba(255,214,102,.16); box-shadow:0 0 0 3px #ffe06633, 0 0 18px #ffe06655;
+  animation:ghostPulse 1.1s ease-in-out infinite; }
+@keyframes ghostPulse{ 0%,100%{ box-shadow:0 0 0 3px #ffe06633, 0 0 14px #ffe06644; } 50%{ box-shadow:0 0 0 5px #ffe06622, 0 0 22px #ffe06677; } }
+.domino.ghost::after{ content:''; position:absolute; inset:0; border-radius:8px; box-shadow:0 0 0 3px #ffe06655 inset; }
 .domino.ghost .timg{ opacity:.9; }
 .board-err{ color:#ffb4a2; font-size:12px; font-weight:800; text-align:center; padding:10px; }
 
@@ -823,7 +826,7 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 
 .table-wrap{ flex:1 1 auto; min-height:0; padding:2px 8px 4px; display:flex; }
 .felt{
-  flex:1; border-radius:20px; position:relative; overflow:auto;
+  flex:1; border-radius:20px; position:relative; overflow:hidden;
   background:var(--felt-skin);
   box-shadow:inset 0 0 50px #00000077, 0 0 0 4px #4a3220, 0 0 0 6px #241708, 0 10px 26px #0009;
   display:flex; align-items:center; justify-content:center;
@@ -1274,8 +1277,11 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 }
 
 /* شبح الطوبة: نفس المقاس والمكان، شفاف وواضح إنه مش طوبة متلعبة */
-.domino.ghost{ opacity:.42; filter:saturate(.6); border:2px dashed #ffe08a; border-radius:6px; cursor:pointer; z-index:6; }
-.domino.ghost::after{ content:''; position:absolute; inset:0; border-radius:6px; box-shadow:0 0 0 2px #ffe08a66 inset; }
+.domino.ghost{ opacity:.62; border:3px dashed #ffe066; border-radius:8px; cursor:pointer; z-index:6;
+  background:rgba(255,214,102,.16); box-shadow:0 0 0 3px #ffe06633, 0 0 18px #ffe06655;
+  animation:ghostPulse 1.1s ease-in-out infinite; }
+@keyframes ghostPulse{ 0%,100%{ box-shadow:0 0 0 3px #ffe06633, 0 0 14px #ffe06644; } 50%{ box-shadow:0 0 0 5px #ffe06622, 0 0 22px #ffe06677; } }
+.domino.ghost::after{ content:''; position:absolute; inset:0; border-radius:8px; box-shadow:0 0 0 3px #ffe06655 inset; }
 .domino.ghost .timg{ opacity:.9; }
 .board-err{ color:#ffb4a2; font-size:12px; font-weight:800; text-align:center; padding:10px; }
 
@@ -3059,6 +3065,42 @@ async function quickMatch() {
 }
 
 /* ------------------------------ الرسم ------------------------------ */
+// نزول تلقائي لما تكون فيه حركة قانونية واحدة بس (مع مهلة طاير لو الفرصة موجودة)
+function scheduleAutoPlace(v) {
+  if (S_.autoT) { clearTimeout(S_.autoT); S_.autoT = null; }
+  if (!v || !v.you || !v.you.isTurn || v.status !== 'playing') return;
+  if (S_.sel) return;
+  if (isAutoOpen(v)) return;
+  const t = v.table || {};
+  if (!t.center || t.done || t.pending) return;
+  const moves = v.you.legal || [];
+  const ids = [...new Set(moves.map((m) => m.tileId))];
+  if (ids.length !== 1) return;
+  const m = moves[0];
+  const canT = v.you.canDeclare === true;
+  const wait = canT ? 1500 : 260;
+  S_.autoSched = S_.autoSched || [];
+  S_.autoSched.push({ at: Date.now(), wait, tayerAllowed: canT, tile: ids[0] });
+  const key = v.you.seat + ':' + ids[0] + ':' + (t.index || 0) + ':' + (t.handSeq || '');
+  S_.autoKey = key;
+  const autoAt = Date.now();
+  S_.autoT = setTimeout(() => {
+    S_.autoT = null;
+    // قياس: الزمن الفعلي من الجدولة لحد التنفيذ
+    S_.autoLog = S_.autoLog || [];
+    S_.autoLog.push({ elapsedMs: Date.now() - autoAt, wait, tayerAllowed: canT, tile: ids[0], tilesBefore: (document.querySelectorAll('#g-board .domino:not(.ghost)') || []).length });
+    const vv = S_.view;
+    if (!vv || !vv.you || !vv.you.isTurn || S_.sel) return;
+    if (S_.autoKey !== key) return;
+    if (S_.tayerTapped) { S_.tayerTapped = false; return; }
+    const mv = (vv.you.legal || []).filter((x) => x.tileId === ids[0]);
+    if (!mv.length) return;
+    buzz(8);
+    if (!vv.table.center) act({ type: 'open', tileId: ids[0] });
+    else act({ type: 'place', tileId: ids[0], arm: mv[0].arm });
+  }, wait);
+}
+
 function render() {
   const v = S_.view;
   if (!v) {
@@ -3303,8 +3345,9 @@ function renderGame(v) {
     && (v.you.handSum != null && v.you.handSum <= 3) && ((v.you.legal || []).length > 0));
   const showFab = !!(v.you && v.status === 'playing' && (v.you.canDeclare === true || localTayer));
   fab.hidden = !showFab;
-  fab.onclick = () => { buzz(30); act({ type: 'declare' }); };
+  fab.onclick = () => { buzz(30); S_.tayerTapped = true; if (S_.autoT) { clearTimeout(S_.autoT); S_.autoT = null; } act({ type: 'declare' }); };
   $('btn-sheet').onclick = () => openScoreSheet(v);
+  scheduleAutoPlace(v);
 }
 
 // وحدة الطوبة: متغير واحد مشتق من عرض الشاشة (وبيتصغّر على الشاشات الصغيرة)
@@ -3320,14 +3363,17 @@ const MAX_TILES = 28;   // أقصى عدد طوب في الجولة (٤ لاعب
 // >>> boardgeom
 const GEOM_DIRS = { right: [1, 0], down: [0, 1], left: [-1, 0], up: [0, -1] };
 const GEOM_ORDER = ['right', 'down', 'left', 'up'];
+// أقصى امتداد مستقيم للذراع قبل ما يلف ٩٠° (بالخلايا) — بيسيب اللوح ملموم والكاميرا عند ٢٦
+const GEOM_STRAIGHT_MAX = 12;
 
 // مستطيل الطوبة: بتلزق بحرفها القريب في النقطة a وبتتمركز على المحور العمودي على d
-function geomRect(a, d) {
-  // كل بلاطة (والبفة زي أي بلاطة) محورها الطويل على اتجاه الذراع:
-  // ذراع أفقي → ٢×١، ذراع رأسي → ١×٢. مفيش بلاطة بتتعرض على ذراعها.
+function geomRect(a, d, isDouble) {
+  // الطوبة العادية محورها على اتجاه ذراعها. البفة اللي بتتلعب في نص اللعب بتتحط
+  // بالعرض على اتجاه الذراع: الذراع بيدخل من جنبها ويخرج من الجنب المقابل، والمسار
+  // بيكمل في نفس اتجاهه (مش بيلف عندها). المركز بس طولي وثابت.
   const hor = d[0] !== 0;
-  const w = hor ? 2 : 1;
-  const h = hor ? 1 : 2;
+  const w = isDouble ? (hor ? 1 : 2) : hor ? 2 : 1;
+  const h = isDouble ? (hor ? 2 : 1) : hor ? 1 : 2;
   const x = hor ? (d[0] > 0 ? a.x : a.x - w) : a.x - w / 2;
   const y = hor ? a.y - h / 2 : d[1] > 0 ? a.y : a.y - h;
   return { x, y, w, h, o: w === 2 ? 'h' : 'v' };
@@ -3386,24 +3432,32 @@ function geomSideKey(a, b) {
 }
 const GEOM_MIN_SHARE = 0.9;
 // مفيش تراكب، ومفيش حرف عليه أكتر من طوبة واحدة (مفيش T-junction)
-function geomFits(placed, rc, prev, cols, rows) {
+function geomFits(placed, rc, prev, cols, rows, need) {
   if (!geomInside(rc, cols, rows)) return false;
   if (placed.some((q) => geomOverlap(rc, q))) return false;
   const sides = {};
   for (const q of placed) {
     const sk = geomSideKey(rc, q);
+    // البفة العرضية بتحتل صفين، فمسموح لها تلمس اللي قبلها بس (جنب واحد) —
+    // وممنوع أي طوبة تانية تلمسها غير جيرانها على محور الذراع
+    if (sk && rc.isDouble && q !== prev && sk.len > 0.02) return false;
+    // والعكس: مفيش طوبة عادية تلمس جنب بفة عرضية غير جيرانها على المحور
+    if (sk && q.isDouble && q.arm !== 'center' && q !== prev && sk.len > 0.02) return false;
+    // اللي بعد البفة العرضية لازم يخرج من الجنب المقابل للدخول — المسار مكمل مستقيم
+    if (sk && q === prev && need) { const back = geomSideKey(q, rc); if (!back || back.side !== need) return false; }
     if (!sk || sk.len < GEOM_MIN_SHARE) continue;
     sides[sk.side] = (sides[sk.side] || 0) + 1;
     if (sides[sk.side] > 1) return false;
     const sk2 = geomSideKey(q, rc);
     if (!sk2) continue;
-    let n2 = 0;
+    // كل حرف بياخد طوبة واحدة، والطوبة العادية ليها جارين بالكتير (المركز ٤)
+    let total = 0, same = 0;
     for (const o of placed) {
       if (o === q) continue;
       const so = geomSideKey(q, o);
-      if (so && so.side === sk2.side && so.len >= GEOM_MIN_SHARE) n2++;
+      if (so && so.len >= GEOM_MIN_SHARE) { total++; if (so.side === sk2.side) same++; }
     }
-    if (n2 >= 1) return false;
+    if (same >= 1 || total >= (q.arm === 'center' ? 4 : 2)) return false;
   }
   return true;
 }
@@ -3424,26 +3478,34 @@ function geomAnchor(key, cand, cx, cy) {
 
 function geomWalk(armLists, u, availW, availH, opts) {
   opts = opts || {};
-  const cols = Math.floor(availW / u), rows = Math.floor(availH / u);
+  // الشبكة المنطقية مستقلة عن مقاس الشاشة: مساحة كبيرة دايماً، والكاميرا هي اللي بتتحرك
+  const cols = Math.max(Math.floor(availW / u), 40), rows = Math.max(Math.floor(availH / u), 20);
   if (cols < 3 || rows < 3) return null;
   const cx = Math.floor((cols - 1) / 2), cy = Math.floor((rows - 2) / 2);
   const centre = { id: null, arm: 'center', o: 'v', x: cx, y: cy, w: 1, h: 2 };
   const placed = [centre];
   const order = opts.order || GEOM_ORDER;
   const cwFirst = opts.cwFirst !== false;
-  let budget = 60000;
-  const fits = (rc, prev) => geomFits(placed, rc, prev, cols, rows);
+  let budget = 30000;
+  const exitSide = (r) => (r.dir[0] > 0 ? 'right' : r.dir[0] < 0 ? 'left' : r.dir[1] > 0 ? 'bottom' : 'top');
+  const fits = (rc, prev) => geomFits(placed, rc, prev, cols, rows, prev && prev.isDouble && prev.arm !== 'center' ? exitSide(prev) : null);
   const anchorFor = (key, cand) => geomAnchor(key, cand, cx, cy);
-  const rec = (key, list, i, prev, d) => {
+  const rec = (key, list, i, prev, d, run) => {
     if (i >= list.length) return true;
     if (--budget <= 0) return false;
     const t = list[i];
     const [ta, tb] = String(t.id).split('-').map(Number);
     const isDouble = ta === tb;
-    for (const cand of [d, ...geomTurns(d, cwFirst)]) {
+    // البفة بتتحط مستقيمة على محور الذراع، واللي بعدها بيكمل مستقيم كمان
+    const straightOnly = isDouble || (prev && prev.isDouble && prev.arm !== 'center');
+    // الذراع ميمشيش مستقيم أكتر من GEOM_STRAIGHT_MAX — يلف ٩٠° عشان اللوح يفضل ملموم
+    const mustTurn = !straightOnly && (run || 0) >= GEOM_STRAIGHT_MAX;
+    for (const cand of straightOnly ? [d] : mustTurn ? geomTurns(d, cwFirst) : [d, ...geomTurns(d, cwFirst)]) {
+      // ممنوع بفتين عرضيتين ورا بعض في نفس الذراع
+      if (isDouble && prev && prev.isDouble && prev.arm !== 'center') continue;
       const turnFrom = i === 0 ? GEOM_DIRS[key] : d;
       const isTurn = cand[0] !== turnFrom[0] || cand[1] !== turnFrom[1];
-      const rc = geomRect(i === 0 ? anchorFor(key, cand) : geomAttach(prev, cand, isTurn ? turnFrom : null), cand);
+      const rc = geomRect(i === 0 ? anchorFor(key, cand) : geomAttach(prev, cand, isTurn ? turnFrom : null), cand, isDouble);
       if (!fits(rc, prev)) continue;
       const rect = { id: t.id, arm: key, o: rc.o, x: rc.x, y: rc.y, w: rc.w, h: rc.h, isDouble, dir: cand };
       const inn = t.inner != null ? t.inner : null;
@@ -3455,7 +3517,8 @@ function geomWalk(armLists, u, availW, availH, opts) {
         rect.v2 = innerFirst ? out : inn;
       }
       placed.push(rect);
-      if (rec(key, list, i + 1, rect, cand)) return true;
+      const straightStep = i > 0 && cand[0] === d[0] && cand[1] === d[1];
+      if (rec(key, list, i + 1, rect, cand, straightStep ? (run || 0) + 1 : 1)) return true;
       placed.pop();
     }
     return false;
@@ -3464,7 +3527,7 @@ function geomWalk(armLists, u, availW, availH, opts) {
     const list = armLists[key] || [];
     if (!list.length) continue;
     const keep = placed.length;
-    if (!rec(key, list, 0, centre, GEOM_DIRS[key])) { placed.length = keep; return null; }
+    if (!rec(key, list, 0, centre, GEOM_DIRS[key], 0)) { placed.length = keep; return null; }
   }
   return { placed, cols, rows, cx, cy, variant: { order, cwFirst } };
 }
@@ -3478,25 +3541,12 @@ function geomRng(seed) {
 // أسوأ حالة (٧ طوب في كل ذراع = ٢٨ طوبة) + ٢٤ توزيعة ضغط ثابتة:
 // أكبر u بتعدّيهم كلهم هي u الماتش كله (ثابتة من أول جولة لآخرها)
 function geomPickU(availW, availH) {
-  const sets = [];
+  // الشبكة المنطقية بقت كبيرة ومستقلة عن مقاس الشاشة، فالمقاس مش بيفرق في التخطيط.
+  // بنختبر أسوأ حالة (٧ طوب في كل ذراع) وبنختار ٢٦، والأرضية ٢٤ عشان النقط تفضل تتقري.
   const worst = { right: [], left: [], up: [], down: [] };
-  for (let k = 0; k < 7; k++) for (const a of GEOM_ORDER) worst[a].push({ id: '6-5' });
-  sets.push(worst);
-  const rng = geomRng(20261225);
-  for (let i = 0; i < 24; i++) {
-    const lists = { right: [], left: [], up: [], down: [] };
-    for (const k of GEOM_ORDER) {
-      const n = Math.floor(rng() * 8);
-      for (let j = 0; j < n; j++) lists[k].push({ id: rng() < 0.35 ? '4-4' : '6-5' });
-    }
-    sets.push(lists);
-  }
-  for (let u = 56; u >= 18; u -= 2) {
-    let ok = true;
-    for (const st of sets) if (!geomLayout(st, u, availW, availH)) { ok = false; break; }
-    if (ok) return u;
-  }
-  return 18;
+  for (let k = 0; k < 7; k++) for (const a2 of GEOM_ORDER) worst[a2].push({ id: '6-5' });
+  for (let u = 26; u >= 24; u -= 2) if (geomLayout(worst, u, availW, availH)) return u;
+  return 24;
 }
 
 // التخطيط الفعلي بالـu الثابت — بيدوّر على ترتيب أذرع/اتجاه لف ينفع
@@ -3544,6 +3594,12 @@ function boardCheck() {
   if (ov) out.errors.push(`${ov} تراكب بين طوب`);
   const felt = $('g-felt').getBoundingClientRect();
   let outside = 0, badAspect = 0;
+  // كل طوبة لازم تكون جوه حدود الفلت الظاهر — أي طوبة بره = خطأ (الفلت بيقصّ نفسه)
+  const boardEl = document.getElementById('g-board');
+  const wrapEl = boardEl ? boardEl.querySelector('.snake-wrap') : null;
+  const wb = wrapEl ? wrapEl.getBoundingClientRect() : felt;
+  const panning = wb.width > felt.width + 1 || wb.height > felt.height + 1;
+  out.stats.panning = panning;
   rs.forEach((r) => {
     if (r.left < felt.left - 1 || r.top < felt.top - 1 || r.right > felt.right + 1 || r.bottom > felt.bottom + 1) outside++;
     const a = r.width / r.height;
@@ -3584,7 +3640,10 @@ function boardCheck() {
   const centreId = (lpNow.find((p) => p.arm === 'center') || {}).id;
   const firstSide = new Set();
   ['left', 'right'].forEach((k) => { const t = lpNow.find((p) => p.arm === k); if (t) firstSide.add(t.id); });
-  const halfAllowedPair = (ia, ib) => (ia === centreId && firstSide.has(ib)) || (ib === centreId && firstSide.has(ia));
+  const isDoubleId2 = (x) => String(x).split('-')[0] === String(x).split('-')[1];
+  const isMidDouble = (x) => isDoubleId2(x) && x !== centreId;
+  // إزاحة u/2 مسموحة كمان مع أي بفة في نص اللعب: البفة بتعدّي محور الذراع من نصّها
+  const halfAllowedPair = (ia, ib) => (ia === centreId && firstSide.has(ib)) || (ib === centreId && firstSide.has(ia)) || isMidDouble(ia) || isMidDouble(ib);
   const tc = G.map(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
   for (let i = 0; i < G.length; i++) {
     for (let j = 0; j < G.length; j++) {
@@ -3609,12 +3668,13 @@ function boardCheck() {
   }
   G.forEach((x, i) => {
     const t2 = tc[i];
-    const vertical = x.r.height > x.r.width;
-    const longs = vertical ? ['left', 'right'] : ['top', 'bottom'];
-    if (longs.every((k) => t2[k] >= 1)) centres++;
+    const isC = x.d.dataset.tile === (v.table && v.table.center);
+    if (isC) centres++;
     ['top', 'bottom', 'left', 'right'].forEach((k) => {
       if (t2[k] > 1) { sideMulti++; sideBad.push(`${x.d.dataset.tile}/${k}×${t2[k]}`); }
     });
+    const total = t2.top + t2.bottom + t2.left + t2.right;
+    if (!isC && total > 2) { sideMulti++; sideBad.push(`${x.d.dataset.tile}/جيران×${total}`); }
   });
   // badMatch: الرقم الملزوق في كل وصلة لازم يساوي الرقم الملزوق في الطوبة التانية (من الرسم)
   const valAt = (el, other) => {
@@ -3661,7 +3721,7 @@ function boardCheck() {
   out.stats.skipped = doms.length - G.length;
   if (sideMulti) out.errors.push(`${sideMulti} حرف عليه أكتر من طوبة: ${sideBad.slice(0, 6).join(' ')}`);
   if (halfOff) out.errors.push(`${halfOff} وصلة بإزاحة نص بلاطة: ${offBad.slice(0, 6).join(' ')}`);
-  if (centres > 1) out.errors.push(`${centres} مركز في اللوحة (مسموح ١)`);
+  if (centres > 1) out.errors.push(`${centres} بلاطة مركزية في اللوحة (مسموح ١)`);
   if (halfGaps) out.errors.push(`${halfGaps} فرجة أقل من بلاطة: ${gapBad.slice(0, 6).join(' ')}`);
   // مفيش جزر: كل طوبة لازم تكون موصولة بالمركز (حواف متلامسة)
   // هندسة التخطيط (مش مستطيلات الـDOM) عشان أنيميشن الدخول بيحرّك الطوب
@@ -3703,11 +3763,11 @@ function boardCheck() {
       } else armHoriz = a.key === 'right' || a.key === 'left';
       const r = d.getBoundingClientRect();
       const drawnHoriz = r.width > r.height;
-      if (drawnHoriz !== armHoriz) badDouble++;   // البفة على طول ذراعها
+      if (drawnHoriz === armHoriz) badDouble++;   // البفة العرضية لازم تبقى متعامدة على ذراعها
     });
   });
   out.stats.badDoubleOrientation = badDouble;
-  if (badDouble) out.errors.push(`${badDouble} بفة مش على طول ذراعها`);
+  if (badDouble) out.errors.push(`${badDouble} بفة مش متعامدة على ذراعها`);
 
   // الكروت بره الفلت
   let chipsIn = 0;
@@ -3760,7 +3820,7 @@ function ghostFor(armKey, tileId) {
   for (const cand of [lastDir, ...geomTurns(lastDir, true)]) {
     const isTurn = cand[0] !== lastDir[0] || cand[1] !== lastDir[1];
     const ap = mine.length ? geomAttach(prev, cand, isTurn ? lastDir : null) : geomAnchor(armKey, cand, g.cx, g.cy);
-    const rc = geomRect(ap, cand);
+    const rc = geomRect(ap, cand, false);
     if (!geomFits(P, rc, prev, g.cols, g.rows)) continue;
     return { o: rc.o, x: rc.x, y: rc.y, w: rc.w, h: rc.h, dir: cand };
   }
@@ -3806,7 +3866,7 @@ function renderBoard(v) {
   let geoNow = geomLayout(arms, u, availW, availH);
   if (!geoNow) {
     // حالة نادرة: التوزيعة الحالية مش داخلة بالـu الثابت — ننزل درجة بدل ما البورد يقع
-    for (let v = u - 2; v >= 14 && !geoNow; v -= 2) {
+    for (let v = u - 2; v >= 24 && !geoNow; v -= 2) {
       geoNow = geomLayout(arms, v, availW, availH);
       if (geoNow) { u = v; console.warn('[board] u fallback', v); }
     }
@@ -3823,7 +3883,9 @@ function renderBoard(v) {
 
   let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
   placed.forEach((p) => { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x + p.w); maxY = Math.max(maxY, p.y + p.h); });
-  const bw = (maxX - minX) * u, bh = (maxY - minY) * u;
+  // u ثابت ٢٦ (مش بنصغّر عشان المحتوى يدخل — البان هو اللي بيتعامل مع الفايض)
+  const bwU = maxX - minX, bhU = maxY - minY;
+  const bw = bwU * u, bh = bhU * u;
   board.style.position = '';
   board.style.transform = '';
   board.style.width = bw + 'px';
@@ -3883,6 +3945,70 @@ function renderBoard(v) {
   }
   S_.lastPlaced = placed;
   board.innerHTML = `<div class="snake-wrap" style="width:${bw}px;height:${bh}px">${html}${ghosts}</div>`;
+  bindPan();
+  camApply(bw, bh, availW, availH, placed[placed.length - 1], minX, minY, u);
+}
+
+// الكاميرا: توسّط المحتوى لو داخل، وتوسّط آخر طوبة لو أكبر، والسحب من الفيلت الفاضي بيبان
+function camApply(bw, bh, availW, availH, focus, minX, minY, u) {
+  const board = document.getElementById('g-board');
+  const wrap = board.querySelector('.snake-wrap');
+  if (!wrap) return;
+  const overX = Math.max(0, bw - availW), overY = Math.max(0, bh - availH);
+  // وقت دور اللاعب: نوسّط على البريفيوهات المتاحة عشان تبقى قابلة للنقر
+  const ghosts = [...board.querySelectorAll('.ghost[data-arm]')];
+  let target = focus;
+  if (ghosts.length) {
+    const px = (g, k) => parseFloat(g.style[k]) || 0;
+    const cxg = ghosts.reduce((n, g) => n + px(g, 'left') + px(g, 'width') / 2, 0) / ghosts.length;
+    const cyg = ghosts.reduce((n, g) => n + px(g, 'top') + px(g, 'height') / 2, 0) / ghosts.length;
+    target = { x: minX + cxg / u, y: minY + cyg / u, w: 0, h: 0 };
+  }
+  const fx = target ? (target.x + target.w / 2 - minX) * u : bw / 2;
+  const fy = target ? (target.y + target.h / 2 - minY) * u : bh / 2;
+  const wantX = overX > 0 ? availW / 2 - fx : (availW - bw) / 2;
+  const wantY = overY > 0 ? availH / 2 - fy : (availH - bh) / 2;
+  const clampX = (x) => Math.max(-overX, Math.min(0, x));
+  const clampY = (y) => Math.max(-overY, Math.min(0, y));
+  const cam = S_.cam && S_.cam.key === bw + 'x' + bh ? S_.cam : { key: bw + 'x' + bh, x: clampX(wantX), y: clampY(wantY) };
+  cam.x = clampX(cam.x === undefined ? wantX : cam.x);
+  cam.y = clampY(cam.y === undefined ? wantY : cam.y);
+  if (S_.camFocus !== focus || !S_.cam) { cam.x = clampX(wantX); cam.y = clampY(wantY); S_.camFocus = focus; }
+  S_.cam = cam;
+  wrap.style.position = 'absolute';
+  wrap.style.left = '0';
+  wrap.style.top = '0';
+  wrap.style.transform = `translate(${Math.round(cam.x)}px, ${Math.round(cam.y)}px)`;
+  S_.camClamp = { overX, overY };
+}
+
+// سحب البان: من الفيلت الفاضي بس — مش من طوبة ولا من البريفيو، والنقر بيفضل بيحط الطوب
+function bindPan() {
+  const board = document.getElementById('g-board');
+  if (!board || board.__panBound) return;
+  board.__panBound = true;
+  let drag = null;
+  board.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.domino')) return;
+    const c = S_.camClamp || { overX: 0, overY: 0 };
+    if (c.overX <= 0 && c.overY <= 0) return;
+    drag = { x: e.clientX, y: e.clientY, cx: (S_.cam && S_.cam.x) || 0, cy: (S_.cam && S_.cam.y) || 0, moved: false };
+    board.setPointerCapture && board.setPointerCapture(e.pointerId);
+  });
+  board.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
+    const c = S_.camClamp || { overX: 0, overY: 0 };
+    const nx = Math.max(-c.overX, Math.min(0, drag.cx + dx));
+    const ny = Math.max(-c.overY, Math.min(0, drag.cy + dy));
+    const wrap = board.querySelector('.snake-wrap');
+    if (wrap) wrap.style.transform = `translate(${Math.round(nx)}px, ${Math.round(ny)}px)`;
+    S_.cam = { key: (S_.cam && S_.cam.key) || '', x: nx, y: ny };
+  });
+  const end = () => { drag = null; };
+  board.addEventListener('pointerup', end);
+  board.addEventListener('pointercancel', end);
 }
 
 // مسار الأفعى: يمشي على صف، ولما الطوبة الجديدة تعدّي الحافة ينزل عمودي ويقلب الاتجاه
