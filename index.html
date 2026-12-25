@@ -3092,6 +3092,10 @@ function scheduleAutoPlace(v) {
   // الافتتاح داخل في الحسبة: البف في النص مكانه واحد فينزل لوحده.
   const moves = v.you.legal || [];
   if (moves.length !== 1) return;
+  // النزول التلقائي مسموح في الافتتاح بس (لحد ما الأركان الأربعة تتكمل).
+  // بعد كده الشبح بيبان واللاعب هو اللي بينزّل بنفسه.
+  if (!isAutoOpen(v)) return;
+  return; // ⛔ النزول التلقائي ملغي نهائيًا (مواصفة المستخدم ٤:٠٣ م) — اللاعب هو اللي بينزّل
   const ids = [moves[0].tileId];
   const m = moves[0];
   const canT = v.you.canDeclare === true;
@@ -4317,7 +4321,14 @@ document.addEventListener('click', (e) => {
   // في مرحلة الافتتاح الطوبة تنفع في أي جنب فاضي → اللاعب يختار بنفسه
   const emptyArms = ((v.table.arms) || []).filter((a) => !a.tiles.length).length;
   const places = opts.some((m) => m.anyArm) ? Math.max(1, emptyArms) : arms.length;
-  // مفيش نزول أوتوماتيك: اللاعب لازم يدوس على الشبح في المكان اللي عايزه
+  // مكان قانوني واحد → تنزل فورًا من غير شبح ومن غير سؤال
+  if (places <= 1) {
+    S_.sel = null;
+    if (!v.table.center) act({ type: 'open', tileId: id });
+    else act({ type: 'place', tileId: id, arm: opts[0].arm });
+    return;
+  }
+  // أكتر من مكان → الشبح بيظهر في الأماكن المتاحة واللاعب يختار
   S_.sel = S_.sel === id ? null : id;
   render();
 });
