@@ -2009,6 +2009,18 @@ function roundPointsSoFar(game) {
    إيدين حد تاني (نفس اللي بيشوفه اللاعب البشري).
    ===================================================================== */
 
+// عشوائية البوت: في التستات حتمية (seed + عدّاد نقلات البوت)، في اللعب الحقيقي CSPRNG
+function botRand(game) {
+  if (game && game.deterministic) {
+    return (n) => {
+      const tick = (game.botTick = (game.botTick || 0) + 1);
+      const rng = makeRng((game.rngSeed + tick * 2654435761) >>> 0);
+      return Math.floor(rng() * n) % n;
+    };
+  }
+  return (n) => randBelow(n);
+}
+
 const VAL = (id, v) => hasValue(id, v);
 
 /** الأرقام المفتوحة على الطرابيزة بعد نقلة معيّنة */
@@ -2058,10 +2070,10 @@ function moveScore(table, seat, move) {
   return s;
 }
 
-function pickBest(table, seat, level) {
+function pickBest(table, seat, level, rand) {
   const moves = legalMovesFor(table, seat);
   if (!moves.length) return null;
-  if (level === 'easy') return moves[randBelow(moves.length)];
+  if (level === 'easy') return moves[rand(moves.length)];
   let best = moves[0], bestScore = -Infinity;
   for (const m of moves) {
     const s = moveScore(table, seat, m);
@@ -2084,7 +2096,7 @@ function shouldDeclare(table, seat, level) {
   return avgOthers >= 2.5 || n >= 3;
 }
 
-function chooseHelp(table, seat, level) {
+function chooseHelp(table, seat, level, rand) {
   const hand = table.hands[seat];
   const moves = legalMovesFor(table, seat);
   const ends = uniq(table.stage === 'open' ? [table.centerValue] : openEnds(table));
@@ -2093,10 +2105,10 @@ function chooseHelp(table, seat, level) {
   if (hand.length === 1 && moves.length) return { type: 'play', ...moves[0] };
 
   if (level === 'easy') {
-    if (moves.length && randBelow(2) === 0) {
-      return { type: 'play', ...moves[randBelow(moves.length)] };
+    if (moves.length && rand(2) === 0) {
+      return { type: 'play', ...moves[rand(moves.length)] };
     }
-    return { type: 'give', tileId: hand[randBelow(hand.length)] };
+    return { type: 'give', tileId: hand[rand(hand.length)] };
   }
 
   const giveable = hand.filter((id) => !ends.some((v) => VAL(id, v)));
@@ -2115,7 +2127,7 @@ function chooseHelp(table, seat, level) {
   }
 
   // hard: الإدية بتنقّل نقط للخصم وكمان بتتخلص من طوبة → غالبًا أحسن
-  const bestPlay = pickBest(table, seat, 'hard');
+  const bestPlay = pickBest(table, seat, 'hard', rand);
   const playPips = pips(bestPlay.tileId);
   const givePips = pips(giveTile);
   const giveIsSafe = !ends.some((v) => VAL(giveTile, v));
@@ -2130,9 +2142,10 @@ function botAction(game, seat) {
   const table = game.table;
   if (!table || table.done) return { type: 'none' };
   const level = game.seats[seat].level || 'medium';
+  const rand = botRand(game);
 
   if (table.pending && table.pending.helper === seat) {
-    return chooseHelp(table, seat, level);
+    return chooseHelp(table, seat, level, rand);
   }
   if (table.pending) return { type: 'none' };
   if (table.turn !== seat) return { type: 'none' };
@@ -2141,7 +2154,7 @@ function botAction(game, seat) {
 
   const moves = legalMoves(table, seat);
   if (!moves.length) return { type: 'pass' };
-  const m = pickBest(table, seat, level);
+  const m = pickBest(table, seat, level, rand);
   if (!table.center) return { type: 'open', tileId: m.tileId };
   return { type: 'place', tileId: m.tileId, arm: m.arm };
 }
@@ -3272,165 +3285,219 @@ function tileUnit() { return Math.round(Math.min(56, Math.max(40, window.innerWi
 
 const MAX_TILES = 28;   // أقصى عدد طوب في الجولة (٤ لاعبين × ٧)
 
-// مسار ذراع: يمشي مستقيم لحد ما الطوبة الجاية تخرج عن الطرابيزة أو تخبط في خانة مشغولة،
-// ساعتها بيلف ٩٠° في اتجاه فاضي ويكمّل مستقيم. مفيش أرباع ثابتة.
-// ممرات محسوبة قبل اللعب: كل ذراع بيمشي مستقيم من المركز لحد الحافة، وبعدين بيلف ٩٠°
-// ويكمّل لحد الحافة اللي بعدها. الممرات بتتحسب مرة واحدة وبتتحقق إنها مش بتشترك في خانة
-// وإن مفيش خانة فاضية محصورة جوّه السلسلة.
-const ARM_STARTS = {
-  right: [1, 0], down: [0, 1], left: [-1, 0], up: [0, -1],
+// ---------- هندسة البورد: سلسلة صلبة ----------
+// البلاطة وحدة = u، والطوبة 2u×u. كل طوبة جديدة بتلزق في الطرف المفتوح للي قبلها
+// بالظبط: مفيش فرجة ومفيش تراكب ومفيش فرع من نص صف. الذراع بيمشي مستقيم لحد ما الطوبة
+// الجاية تخرج عن الطرابيزة أو تخبط في طوبة تانية، ساعتها بيلف ٩٠° في اتجاه فاضي.
+// البفة بتترسم بالعرض على اتجاه الذراع في كل الأذرع، مش في المركز بس.
+// >>> boardgeom
+const GEOM_DIRS = { right: [1, 0], down: [0, 1], left: [-1, 0], up: [0, -1] };
+const GEOM_ORDER = ['right', 'down', 'left', 'up'];
+
+// مستطيل الطوبة: بتلزق بحرفها القريب في النقطة a وبتتمركز على المحور العمودي على d
+function geomRect(a, d) {
+  // كل بلاطة (والبفة زي أي بلاطة) محورها الطويل على اتجاه الذراع:
+  // ذراع أفقي → ٢×١، ذراع رأسي → ١×٢. مفيش بلاطة بتتعرض على ذراعها.
+  const hor = d[0] !== 0;
+  const w = hor ? 2 : 1;
+  const h = hor ? 1 : 2;
+  const x = hor ? (d[0] > 0 ? a.x : a.x - w) : a.x - w / 2;
+  const y = hor ? a.y - h / 2 : d[1] > 0 ? a.y : a.y - h;
+  return { x, y, w, h, o: w === 2 ? 'h' : 'v' };
+}
+// نقطة اللزق للطوبة الجاية.
+// امتداد مستقيم: منتصف الحرف القصير (إزاحة 0).
+// لفّة ٩٠°: نص الحرف الطويل اللي ناحية سير السلسلة — عشان كل الحواف تفضل على مضاعفات u
+// ومفيش إزاحة نص بلاطة في أي وصلة.
+function geomAttach(r, d, turnFrom) {
+  const hor = d[0] !== 0;
+  if (!turnFrom) {
+    if (hor) return { x: d[0] > 0 ? r.x + r.w : r.x, y: r.y + r.h / 2 };
+    return { x: r.x + r.w / 2, y: d[1] > 0 ? r.y + r.h : r.y };
+  }
+  if (hor) {
+    const y = turnFrom[1] > 0 ? r.y + r.h - 0.5 : r.y + 0.5;
+    return { x: d[0] > 0 ? r.x + r.w : r.x, y };
+  }
+  const x = turnFrom[0] > 0 ? r.x + r.w - 0.5 : r.x + 0.5;
+  return { x, y: d[1] > 0 ? r.y + r.h : r.y };
+}
+const geomOverlap = (a, b) => {
+  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return ox > 0.02 && oy > 0.02;
 };
-function planCorridors(W, H, perArm) {
-  const need = perArm * 2;
-  const cx = Math.floor((W - 1) / 2), cy = Math.floor((H - 2) / 2);
-  const used = Array.from({ length: H }, () => new Array(W).fill(0));
-  used[cy][cx] = used[cy + 1][cx] = 1;
-  const starts = { right: [cx + 1, cy], left: [cx - 1, cy + 1], up: [cx, cy - 1], down: [cx, cy + 2] };
-  const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
-  const free = (x, y) => inside(x, y) && !used[y][x];
-  const enclosed = () => {
-    const seen = Array.from({ length: H }, () => new Array(W).fill(0));
-    const q = [];
-    for (let x = 0; x < W; x++) for (const y of [0, H - 1]) if (!used[y][x] && !seen[y][x]) { seen[y][x] = 1; q.push([x, y]); }
-    for (let y = 0; y < H; y++) for (const x of [0, W - 1]) if (!used[y][x] && !seen[y][x]) { seen[y][x] = 1; q.push([x, y]); }
-    while (q.length) {
-      const [x, y] = q.pop();
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx, ny = y + dy;
-        if (inside(nx, ny) && !used[ny][nx] && !seen[ny][nx]) { seen[ny][nx] = 1; q.push([nx, ny]); }
-      }
-    }
-    let n = 0;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!used[y][x] && !seen[y][x]) n++;
-    return n;
+// تلامس حافة (من غير تراكب)
+const geomTouch = (a, b) => {
+  const eps = 0.02;
+  const vx = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const vy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return (vx > eps && Math.abs(a.y - (b.y + b.h)) <= eps) || (vx > eps && Math.abs(b.y - (a.y + a.h)) <= eps) ||
+    (vy > eps && Math.abs(a.x - (b.x + b.w)) <= eps) || (vy > eps && Math.abs(b.x - (a.x + a.w)) <= eps);
+};
+const geomInside = (r, cols, rows) => r.x >= -1e-6 && r.y >= -1e-6 && r.x + r.w <= cols + 1e-6 && r.y + r.h <= rows + 1e-6;
+// اتجاهين اللف ٩٠°: عقارب الساعة الأول (أو العكس)
+function geomTurns(d, cwFirst) {
+  const cw = [-d[1], d[0]], ccw = [d[1], -d[0]];
+  return cwFirst ? [cw, ccw] : [ccw, cw];
+}
+
+// بيرجّع { placed, cols, rows, cx, cy, variant } أو null لو مفيش مكان.
+// بحث بالرجوع (DFS) على اتجاه كل طوبة: مستقيم الأول، وبعدين لف ٩٠° — عشان لو
+// الذراع اتزنق يرجّع الطوبة اللي قبلها ويجرّب اتجاه تاني بدل ما البورد يقع.
+function geomWalk(armLists, u, availW, availH, opts) {
+  opts = opts || {};
+  const cols = Math.floor(availW / u), rows = Math.floor(availH / u);
+  if (cols < 3 || rows < 3) return null;
+  const cx = Math.floor((cols - 1) / 2), cy = Math.floor((rows - 2) / 2);
+  const centre = { id: null, arm: 'center', o: 'v', x: cx, y: cy, w: 1, h: 2 };
+  const placed = [centre];
+  const order = opts.order || GEOM_ORDER;
+  const cwFirst = opts.cwFirst !== false;
+  let budget = 60000;
+  // حرف المستطيل a اللي b ملزوق فيه، وطول الالتصاق.
+  // الطوبة بتحتل الحرف لو واخدة نصّه على الأقل (١ وحدة) — لمسة كورنر مش احتلال
+  const sideKey = (a, b) => {
+    const eps = 0.02;
+    const vx = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const vy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    if (vx > eps && Math.abs(a.y - (b.y + b.h)) <= eps) return { side: 'top', len: vx };
+    if (vx > eps && Math.abs(b.y - (a.y + a.h)) <= eps) return { side: 'bottom', len: vx };
+    if (vy > eps && Math.abs(a.x - (b.x + b.w)) <= eps) return { side: 'left', len: vy };
+    if (vy > eps && Math.abs(b.x - (a.x + a.w)) <= eps) return { side: 'right', len: vy };
+    return null;
   };
-  // كل خانة في ذراع لازم تكون حوالينها خانات فاضية (أو من نفس الذراع)
-  // عشان البفة لما تطلع نص طوبة بره الممر متلمسش ذراع تاني
-  const moatOk = (ai) => {
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      if (used[y][x] !== ai) continue;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx, ny = y + dy;
-        if (!inside(nx, ny)) continue;
-        if (used[ny][nx] && used[ny][nx] !== ai) return false;
+  const MIN_SHARE = 0.9;
+  // مفيش تراكب، ومفيش حرف عليه أكتر من طوبة واحدة (مفيش T-junction)
+  const fits = (rc, prev) => {
+    if (!geomInside(rc, cols, rows)) return false;
+    if (placed.some((q) => geomOverlap(rc, q))) return false;
+    const sides = {};
+    for (const q of placed) {
+      const sk = sideKey(rc, q);
+      if (!sk || sk.len < MIN_SHARE) continue;
+      sides[sk.side] = (sides[sk.side] || 0) + 1;
+      if (sides[sk.side] > 1) return false;
+      const sk2 = sideKey(q, rc);
+      if (!sk2) continue;
+      let n2 = 0;
+      for (const o of placed) {
+        if (o === q) continue;
+        const so = sideKey(q, o);
+        if (so && so.side === sk2.side && so.len >= MIN_SHARE) n2++;
       }
+      if (n2 >= 1) return false;
     }
     return true;
   };
-  const paths = {};
-  for (const key of ['right', 'down', 'left', 'up']) {
-    const ai = Object.keys(ARM_STARTS).indexOf(key) + 2;
-    const st = starts[key];
-    if (!free(st[0], st[1])) return null;
-    used[st[1]][st[0]] = ai;
-    const path = [st];
-    const dir0 = ARM_STARTS[key];
-    const dfs = (dir) => {
-      if (path.length === need) return true;
-      const [x, y] = path[path.length - 1];
-      const opts = [];
-      if (free(x + dir[0], y + dir[1])) opts.push(dir);
-      for (const p of [[dir[1], -dir[0]], [-dir[1], dir[0]]]) if (free(x + p[0], y + p[1])) opts.push(p);
-      // نفضّل خانات ملهاش جار من ذراع تاني (عشان إزاحة البفة تلاقي مكان)
-      const crowd = (px2, py2) => {
-        let n2 = 0;
-        for (const [dx2, dy2] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx2 = px2 + dx2, ny2 = py2 + dy2;
-          if (!inside(nx2, ny2)) continue;
-          const v2 = used[ny2][nx2];
-          if (v2 && v2 !== ai && v2 !== 1) n2++;
-        }
-        return n2;
-      };
-      opts.sort((a, b) => {
-        const ca = crowd(x + a[0], y + a[1]), cb = crowd(x + b[0], y + b[1]);
-        if (ca !== cb) return ca - cb;
-        const da = Math.abs(x + a[0] - cx) + Math.abs(y + a[1] - cy);
-        const db = Math.abs(x + b[0] - cx) + Math.abs(y + b[1] - cy);
-        return db - da;
-      });
-      for (const d of opts) {
-        const tx = x + d[0], ty = y + d[1];
-        used[ty][tx] = ai;
-        path.push([tx, ty]);
-        if (dfs(d)) return true;
-        path.pop();
-        used[ty][tx] = 0;
-      }
-      return false;
-    };
-    if (!dfs(dir0)) return null;
-    if (enclosed() > 0) return null;
-    paths[key] = path;
-  }
-  return { paths, cx, cy };
-}
-
-function planOverlaps(placed) {
-  let n = 0;
-  for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) {
-    const a = placed[i], b = placed[j];
-    const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-    const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-    if (ox > 0.01 && oy > 0.01) n++;
-  }
-  return n;
-}
-
-function buildCross(armLists, W, H) {
-  const perArm = Math.max(1, ...['right', 'left', 'up', 'down'].map((k) => (armLists[k] || []).length));
-  const plan = planCorridors(W, H, perArm);
-  if (!plan) return null;
-  const placed = [{ id: null, arm: 'center', x: plan.cx, y: plan.cy, w: 1, h: 2, o: 'v' }];
-  for (const key of ['right', 'left', 'up', 'down']) {
-    const list = armLists[key] || [];
-    const path = plan.paths[key];
-    if (list.length * 2 > path.length) return null;
-    let idx = 0;
-    list.forEach((t) => {
-      const [ta, tb] = String(t.id).split('-').map(Number);
-      const isDouble = ta === tb;
-      // البفة بتاخد خانة واحدة في اتجاه الذراع وبتترسم بالعرض عليه
-      const span = isDouble ? 1 : 2;
-      const a = path[idx], b = path[idx + span - 1];
-      idx += span;
-      // اتجاه الذراع عند النقطة دي (مش اتجاهه الأصلي — الذراع بيلف)
-      let armHoriz;
-      if (!isDouble) armHoriz = a[1] === b[1];
-      else {
-        const prev = path[idx - 1], next = path[idx + 1];
-        const ref = prev || next;
-        armHoriz = ref ? ref[1] === a[1] : (key === 'right' || key === 'left');
-      }
-      const o = isDouble ? (armHoriz ? 'v' : 'h') : (armHoriz ? 'h' : 'v');
-      const dx = isDouble && !armHoriz ? -0.5 : 0;   // بفة في ذراع رأسي: بتطلع نص طوبة يمين وشمال
-      const dy = isDouble && armHoriz ? -0.5 : 0;    // بفة في ذراع أفقي: بتطلع نص طوبة فوق وتحت
-      // ترتيب النصّين في الـsprite: النص اللي بيلامس البورد لازم يبان ناحية البورد
+  // نقطة البداية لكل ذراع: منتصف النص اللي بيواجهه في البفة المركزية.
+  // كل الحواف بتبقى على مضاعفات u — مفيش إزاحة نص بلاطة في أي وصلة.
+  const anchorFor = (key, cand) => {
+    const base = {
+      right: { x: cx + 1, y: cy + 0.5 },
+      left: { x: cx, y: cy + 0.5 },
+      up: { x: cx + 0.5, y: cy },
+      down: { x: cx + 0.5, y: cy + 2 },
+    }[key];
+    if (cand[0] === GEOM_DIRS[key][0] && cand[1] === GEOM_DIRS[key][1]) return base;
+    // أول طوبة لافتة: نص الحرف من ناحية اتجاه الذراع الأصلي
+    const out = GEOM_DIRS[key];
+    if (cand[0] !== 0) return { x: cand[0] > 0 ? cx + 1 : cx, y: out[1] > 0 ? cy + 1.5 : cy + 0.5 };
+    return { x: out[0] > 0 ? cx + 0.5 : cx + 0.5, y: cand[1] > 0 ? cy + 2 : cy };
+  };
+  const rec = (key, list, i, prev, d) => {
+    if (i >= list.length) return true;
+    if (--budget <= 0) return false;
+    const t = list[i];
+    const [ta, tb] = String(t.id).split('-').map(Number);
+    const isDouble = ta === tb;
+    for (const cand of [d, ...geomTurns(d, cwFirst)]) {
+      const turnFrom = i === 0 ? GEOM_DIRS[key] : d;
+      const isTurn = cand[0] !== turnFrom[0] || cand[1] !== turnFrom[1];
+      const rc = geomRect(i === 0 ? anchorFor(key, cand) : geomAttach(prev, cand, isTurn ? turnFrom : null), cand);
+      if (!fits(rc, prev)) continue;
+      const rect = { id: t.id, arm: key, o: rc.o, x: rc.x, y: rc.y, w: rc.w, h: rc.h, isDouble };
       const inn = t.inner != null ? t.inner : null;
       const out = t.outer != null ? t.outer : null;
-      let v1 = null, v2 = null;
       if (inn != null && out != null) {
-        // h: الأول شمال، التاني يمين | v: الأول فوق، التاني تحت
         const innerFirst = key === 'right' || key === 'down';
-        v1 = innerFirst ? inn : out;
-        v2 = innerFirst ? out : inn;
+        rect.v1 = innerFirst ? inn : out;
+        rect.v2 = innerFirst ? out : inn;
       }
-      placed.push({
-        id: t.id, arm: key, o, v1, v2, dx, dy,
-        x: Math.min(a[0], b[0]) + (dx || 0), y: Math.min(a[1], b[1]) + (dy || 0),
-        w: o === 'h' ? 2 : 1, h: o === 'v' ? 2 : 1,
-      });
-    });
+      placed.push(rect);
+      if (rec(key, list, i + 1, rect, cand)) return true;
+      placed.pop();
+    }
+    return false;
+  };
+  for (const key of order) {
+    const list = armLists[key] || [];
+    if (!list.length) continue;
+    const keep = placed.length;
+    if (!rec(key, list, 0, centre, GEOM_DIRS[key])) { placed.length = keep; return null; }
   }
-  return placed;
+  return { placed, cols, rows, cx, cy, variant: { order, cwFirst } };
 }
+
+// مولد أرقام ثابت (نفس النتيجة كل مرة) لاختبار الضغط
+function geomRng(seed) {
+  let x = seed >>> 0 || 1;
+  return () => { x ^= x << 13; x >>>= 0; x ^= x >> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+}
+
+// أسوأ حالة (٧ طوب في كل ذراع = ٢٨ طوبة) + ٢٤ توزيعة ضغط ثابتة:
+// أكبر u بتعدّيهم كلهم هي u الماتش كله (ثابتة من أول جولة لآخرها)
+function geomPickU(availW, availH) {
+  const sets = [];
+  const worst = { right: [], left: [], up: [], down: [] };
+  for (let k = 0; k < 7; k++) for (const a of GEOM_ORDER) worst[a].push({ id: '6-5' });
+  sets.push(worst);
+  const rng = geomRng(20261225);
+  for (let i = 0; i < 24; i++) {
+    const lists = { right: [], left: [], up: [], down: [] };
+    for (const k of GEOM_ORDER) {
+      const n = Math.floor(rng() * 8);
+      for (let j = 0; j < n; j++) lists[k].push({ id: rng() < 0.35 ? '4-4' : '6-5' });
+    }
+    sets.push(lists);
+  }
+  for (let u = 56; u >= 18; u -= 2) {
+    let ok = true;
+    for (const st of sets) if (!geomLayout(st, u, availW, availH)) { ok = false; break; }
+    if (ok) return u;
+  }
+  return 18;
+}
+
+// التخطيط الفعلي بالـu الثابت — بيدوّر على ترتيب أذرع/اتجاه لف ينفع
+// كل ترتيبات الأذرع الـ٢٤ (مع اتجاه اللف) — أول ترتيب بينجح بيتحفظ للجولة كلها
+const GEOM_ORDERS = (() => {
+  const out = [];
+  const perm = (arr, cur) => {
+    if (!arr.length) { out.push(cur.slice()); return; }
+    arr.forEach((x, i) => perm(arr.slice(0, i).concat(arr.slice(i + 1)), cur.concat([x])));
+  };
+  perm(GEOM_ORDER, []);
+  return out;
+})();
+function geomLayout(armLists, u, availW, availH, variant) {
+  const tries = [];
+  if (variant) tries.push(variant);
+  for (const order of GEOM_ORDERS) for (const cwFirst of [true, false]) tries.push({ order, cwFirst });
+  for (const v of tries) {
+    const r = geomWalk(armLists, u, availW, availH, v);
+    if (r) return r;
+  }
+  return null;
+}
+// <<< boardgeom
 
 // فحص البورد: بيترفض الرسم لو أي شرط فشل
 function boardCheck() {
   const out = { ok: true, errors: [], stats: {} };
   const v = S_.view;
   if (!v || !v.table || !v.table.center) { out.ok = false; out.errors.push('مفيش طرابيزة'); return out; }
-  const doms = [...document.querySelectorAll('#g-board .domino')];
+  const doms = [...document.querySelectorAll('#g-board .domino:not(.ghost)')];
   const want = v.table.arms.reduce((n, a) => n + a.tiles.length, 0) + 1;
   out.stats.tiles = doms.length; out.stats.expected = want;
   if (doms.length !== want) out.errors.push(`عدد الطوب ${doms.length} بدل ${want}`);
@@ -3464,6 +3531,62 @@ function boardCheck() {
   });
   out.stats.badJoints = badJoints;
   if (badJoints) out.errors.push(`${badJoints} وصلة مش متطابقة`);
+  // ------- قياس الهندسة من الـDOM نفسه (getBoundingClientRect) -------
+  // كل الحواف لازم تكون على مضاعفات u: مفيش إزاحة نص بلاطة، مفيش فرجة أقل من بلاطة،
+  // مفيش حرف عليه أكتر من طوبة، ومفيش أكتر من مركز واحد.
+  // الطوبة اللي لسه بتنزل (كلاس just) بتتقاس بعد ما تستقر، فبنستثنيها من القياس
+  const G = doms.map((d2, i2) => ({ d: d2, r: rs[i2] })).filter((x) => !x.d.classList.contains('just'));
+  const uDom = G.length ? Math.min(...G.map((x) => Math.min(x.r.width, x.r.height))) : 0;
+  const EPS = 1.2;
+  const sideOf = (a2, b2) => {
+    const vx = Math.min(a2.right, b2.right) - Math.max(a2.left, b2.left);
+    const vy = Math.min(a2.bottom, b2.bottom) - Math.max(a2.top, b2.top);
+    if (vx > EPS && Math.abs(a2.top - b2.bottom) <= EPS) return { side: 'top', len: vx, off: Math.max(a2.left, b2.left) - a2.left };
+    if (vx > EPS && Math.abs(b2.top - a2.bottom) <= EPS) return { side: 'bottom', len: vx, off: Math.max(a2.left, b2.left) - a2.left };
+    if (vy > EPS && Math.abs(a2.left - b2.right) <= EPS) return { side: 'left', len: vy, off: Math.max(a2.top, b2.top) - a2.top };
+    if (vy > EPS && Math.abs(b2.left - a2.right) <= EPS) return { side: 'right', len: vy, off: Math.max(a2.top, b2.top) - a2.top };
+    return null;
+  };
+  let sideMulti = 0, halfOff = 0, centres = 0, halfGaps = 0;
+  const sideBad = [], offBad = [], gapBad = [];
+  const tc = G.map(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
+  for (let i = 0; i < G.length; i++) {
+    for (let j = 0; j < G.length; j++) {
+      if (i === j) continue;
+      const sh = sideOf(G[i].r, G[j].r);
+      if (sh) {
+        tc[i][sh.side]++;
+        const rem = Math.abs(sh.off) % uDom;
+        if (Math.abs(rem - uDom / 2) < 1.5) { halfOff++; offBad.push(`${G[i].d.dataset.tile}/${sh.side}:${Math.round(sh.off)}px`); }
+      } else {
+        const ox = Math.min(G[i].r.right, G[j].r.right) - Math.max(G[i].r.left, G[j].r.left);
+        const oy = Math.min(G[i].r.bottom, G[j].r.bottom) - Math.max(G[i].r.top, G[j].r.top);
+        const gx = Math.max(G[i].r.left, G[j].r.left) - Math.min(G[i].r.right, G[j].r.right);
+        const gy = Math.max(G[i].r.top, G[j].r.top) - Math.min(G[i].r.bottom, G[j].r.bottom);
+        if (ox > EPS && gy > EPS && gy < uDom - 1.5) { halfGaps++; gapBad.push(`${G[i].d.dataset.tile}/${G[j].d.dataset.tile}:y${Math.round(gy)}`); }
+        if (oy > EPS && gx > EPS && gx < uDom - 1.5) { halfGaps++; gapBad.push(`${G[i].d.dataset.tile}/${G[j].d.dataset.tile}:x${Math.round(gx)}`); }
+      }
+    }
+  }
+  G.forEach((x, i) => {
+    const t2 = tc[i];
+    const vertical = x.r.height > x.r.width;
+    const longs = vertical ? ['left', 'right'] : ['top', 'bottom'];
+    if (longs.every((k) => t2[k] >= 1)) centres++;
+    ['top', 'bottom', 'left', 'right'].forEach((k) => {
+      if (t2[k] > 1) { sideMulti++; sideBad.push(`${x.d.dataset.tile}/${k}×${t2[k]}`); }
+    });
+  });
+  out.stats.u = Math.round(uDom);
+  out.stats.sideMulti = sideMulti;
+  out.stats.halfOffsets = halfOff;
+  out.stats.centres = centres;
+  out.stats.halfGaps = halfGaps;
+  out.stats.skipped = doms.length - G.length;
+  if (sideMulti) out.errors.push(`${sideMulti} حرف عليه أكتر من طوبة: ${sideBad.slice(0, 6).join(' ')}`);
+  if (halfOff) out.errors.push(`${halfOff} وصلة بإزاحة نص بلاطة: ${offBad.slice(0, 6).join(' ')}`);
+  if (centres > 1) out.errors.push(`${centres} مركز في اللوحة (مسموح ١)`);
+  if (halfGaps) out.errors.push(`${halfGaps} فرجة أقل من بلاطة: ${gapBad.slice(0, 6).join(' ')}`);
   // مفيش جزر: كل طوبة لازم تكون موصولة بالمركز (حواف متلامسة)
   // هندسة التخطيط (مش مستطيلات الـDOM) عشان أنيميشن الدخول بيحرّك الطوب
   const boxes = (S_.lastPlaced || []).map((p) => ({ l: p.x, t: p.y, r: p.x + p.w, b: p.y + p.h, id: p.id }));
@@ -3504,11 +3627,11 @@ function boardCheck() {
       } else armHoriz = a.key === 'right' || a.key === 'left';
       const r = d.getBoundingClientRect();
       const drawnHoriz = r.width > r.height;
-      if (drawnHoriz === armHoriz) badDouble++;
+      if (drawnHoriz !== armHoriz) badDouble++;   // البفة على طول ذراعها
     });
   });
   out.stats.badDoubleOrientation = badDouble;
-  if (badDouble) out.errors.push(`${badDouble} بفة مرسومة في نفس اتجاه الذراع`);
+  if (badDouble) out.errors.push(`${badDouble} بفة مش على طول ذراعها`);
 
   // الكروت بره الفلت
   let chipsIn = 0;
@@ -3550,26 +3673,16 @@ window.__tayer.boardCheck = boardCheck;
 
 // مكان الطوبة الجاية في كل ذراع (نفس هندسة البورد) — بيستخدمها الشبح
 function ghostFor(armKey, tileId) {
-  const geo = S_.geo;
-  if (!geo || !geo.plan || !geo.plan.paths[armKey]) return null;
-  const path = geo.plan.paths[armKey];
-  const used = ((S_.view && S_.view.table && S_.view.table.arms) || []).find((a) => a.key === armKey);
-  let idx = 0;
-  const tiles = (used && used.tiles) || [];
-  for (const t of tiles) {
-    const [x, y] = String(t.id).split('-').map(Number);
-    idx += x === y ? 1 : 2;
-  }
-  const [ta, tb] = String(tileId).split('-').map(Number);
-  const isDouble = ta === tb;
-  const span = isDouble ? 1 : 2;
-  const a = path[idx], b = path[idx + span - 1];
-  if (!a || !b) return null;
-  const armHoriz = armKey === 'right' || armKey === 'left';
-  const o = isDouble ? (armHoriz ? 'v' : 'h') : (armHoriz ? 'h' : 'v');
-  const dx = isDouble && !armHoriz ? -0.5 : 0;
-  const dy = isDouble && armHoriz ? -0.5 : 0;
-  return { o, x: Math.min(a[0], b[0]) + dx, y: Math.min(a[1], b[1]) + dy, w: o === 'h' ? 2 : 1, h: o === 'v' ? 2 : 1 };
+  const g = S_.geo;
+  if (!g || !g.placed || !g.arms) return null;
+  const lists = {};
+  for (const k of GEOM_ORDER) lists[k] = (g.arms[k] || []).slice();
+  if (!lists[armKey]) return null;
+  lists[armKey] = lists[armKey].concat([{ id: tileId }]);
+  const r = geomLayout(lists, g.u, g.availW, g.availH, g.variant);
+  if (!r) return null;
+  const t = r.placed.filter((p) => p.arm === armKey).pop();
+  return t ? { o: t.o, x: t.x, y: t.y, w: t.w, h: t.h } : null;
 }
 
 function renderBoard(v) {
@@ -3603,50 +3716,32 @@ function renderBoard(v) {
   const availW = felt.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0) - 12;
   const availH = felt.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0) - 12;
 
-  // أكبر مقاس ثابت تدخل بيه ٢٨ طوبة (٧ في كل ذراع) بالمسار ده
-  const worst = { right: [], left: [], up: [], down: [] };
-  for (let k = 0; k < 7; k++) for (const a of ['right', 'left', 'up', 'down']) worst[a].push({ id: '6-6' });
-  let u = 0, W = 0, H = 0;
-  // في وضع العرض بنفضّل أصغر مقاس مسموح (٢٢) عشان الشبكة تبقى أكبر والبورد يبان صليب مش شريط
-  const land = window.innerWidth > window.innerHeight;
-  const cands = [56, 52, 48, 44, 40, 38, 36, 34, 32, 30, 28, 26, 24, 22, 20];
-  const list = land ? cands.slice().reverse() : cands;
-  for (const cand of list) {
-    if (land && cand < 22) continue;
-    const w = Math.floor(availW / cand), h = Math.floor(availH / cand);
-    if (w < 3 || h < 3) continue;
-    // نسيب هامش خانة للبفات اللي بتطلع نص طوبة بره الممر
-    if (!buildCross(worst, Math.max(4, w - 1), Math.max(4, h - 1))) continue;
-    const realPlan = buildCross(arms, Math.max(4, w - 1), Math.max(4, h - 1));
-    if (!realPlan || planOverlaps(realPlan)) continue;   // مفيش تخطيط صالح → جرّب مقاس أصغر
-    u = cand; W = Math.max(4, w - 1); H = Math.max(4, h - 1); break;
-  }
-  if (!u) {
-    // مفيش مقاس عدّى كل الشروط: ننزل لأصغر مقاس ونرسم اللي يقدر عليه
-    for (const cand of [20, 18, 16, 14, 12]) {
-      const w = Math.floor(availW / cand) - 1, h = Math.floor(availH / cand) - 1;
-      if (w < 4 || h < 4) continue;
-      const p = buildCross(arms, w, h);
-      if (!p || planOverlaps(p)) continue;
-      u = cand; W = w; H = h; break;
+  // حجم البلاطة u بيتحسب مرة واحدة من أبعاد الفلت ويفضل ثابت طول الماتش:
+  // أكبر u تدخل أسوأ حالة (٧ طوب في كل ذراع) من غير أي تصغير ولا زحلقة.
+  const fkey = Math.round(availW) + 'x' + Math.round(availH);
+  if (!S_.uFix || S_.uFix.key !== fkey) S_.uFix = { key: fkey, u: geomPickU(availW, availH) };
+  let u = S_.uFix.u;
+  let geoNow = geomLayout(arms, u, availW, availH);
+  if (!geoNow) {
+    // حالة نادرة: التوزيعة الحالية مش داخلة بالـu الثابت — ننزل درجة بدل ما البورد يقع
+    for (let v = u - 2; v >= 14 && !geoNow; v -= 2) {
+      geoNow = geomLayout(arms, v, availW, availH);
+      if (geoNow) { u = v; console.warn('[board] u fallback', v); }
     }
   }
-  if (!u) {
-    // مفيش تخطيط صالح: منرسمش بورد قديم — نظهر خطأ واضح
+  if (!geoNow) {
     board.innerHTML = '<div class="board-err">مش قادر أرسم الطرابيزة بالمقاس ده</div>';
     console.error('[board] no valid layout for', arms);
     return;
   }
   board.style.setProperty('--u', u + 'px');
-  const placed = buildCross(arms, W, H) || [];
+  const placed = geoNow.placed;
   placed[0].id = t.center;
-  const planNow = planCorridors(W, H, Math.max(1, ...['right', 'left', 'up', 'down'].map((k) => (arms[k] || []).length + 1)));
-  S_.geo = { plan: planNow, u, arms };
+  S_.geo = { u, cols: geoNow.cols, rows: geoNow.rows, availW, availH, arms, variant: geoNow.variant, placed };
 
   let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
   placed.forEach((p) => { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x + p.w); maxY = Math.max(maxY, p.y + p.h); });
-  const hasSide = placed.some((p) => p.arm === 'right' || p.arm === 'left');
-  const bw = (maxX - minX) * u, bh = (maxY - minY) * u + (hasSide ? u / 2 : 0);
+  const bw = (maxX - minX) * u, bh = (maxY - minY) * u;
   board.style.position = '';
   board.style.transform = '';
   board.style.width = bw + 'px';
@@ -3658,16 +3753,13 @@ function renderBoard(v) {
   S_.freshTiles = S_.freshTiles || {};
   if (placed.length > prevCount) S_.freshTiles[S_.lastTile = placed[placed.length - 1].id] = now;
 
-  // ذراع يمين/شمال بتتعلّق في نص البفة بالظبط: إزاحة نص طوبة (u/2) رأسياً،
-  // فالزوايا الأربعة بتلتقي في نقطة واحدة في مركز البفة. فوق/تحت فاضلين على الشبكة.
-  const halfY = (p) => (p.arm === 'right' ? u / 2 : p.arm === 'left' ? -u / 2 : 0);
   const html = placed.map((p) => {
     let [a, b] = p.id.split('-').map(Number);
     if (p.v1 != null && p.v2 != null) { a = p.v1; b = p.v2; }
     const st = placed.length === 1 ? 'rrrr' : 'ssss';
     const fresh = S_.freshTiles[p.id] && now - S_.freshTiles[p.id] < 450;
     return `<div class="domino ${p.o} snake${fresh ? ' just' : ''}" data-tile="${p.id}"
-      style="left:${(p.x - minX) * u}px;top:${(p.y - minY) * u + halfY(p) + (hasSide ? u / 2 : 0)}px;width:${p.w * u}px;height:${p.h * u}px">
+      style="left:${(p.x - minX) * u}px;top:${(p.y - minY) * u}px;width:${p.w * u}px;height:${p.h * u}px">
       <img class="timg" src="${tileSrc(p.o, st, a, b)}" alt="" draggable="false"></div>`;
   }).join('');
   // الشبح: نسخة شفافة من الطوبة المختارة في كل مكان قانوني
@@ -3680,7 +3772,7 @@ function renderBoard(v) {
     if (!t.center) {
       // الافتتاح: الشبح في مكان البفة بالظبط
       const [ga, gb] = S_.sel.split('-').map(Number);
-      ghosts = `<div class="ghost domino v" data-arm="center" style="left:${(plan.cx - minX) * u}px;top:${(plan.cy - minY) * u + (hasSide ? u / 2 : 0)}px;width:${u}px;height:${2 * u}px">
+      ghosts = `<div class="ghost domino v" data-arm="center" style="left:${(placed[0].x - minX) * u}px;top:${(placed[0].y - minY) * u}px;width:${u}px;height:${2 * u}px">
         <img class="timg" src="${tileSrc("v", "ssss", ga, gb)}" alt="" draggable="false"></div>`;
       S_.lastPlaced = placed;
   board.innerHTML = `<div class="snake-wrap" style="width:${bw}px;height:${bh}px">${html}${ghosts}</div>`;
@@ -3691,7 +3783,7 @@ function renderBoard(v) {
       const g = ghostFor(k, S_.sel);
       if (!g) return;
       const [ga, gb] = S_.sel.split('-').map(Number);
-      ghosts += `<div class="ghost domino ${g.o}" data-arm="${k}" style="left:${(g.x - minX) * u}px;top:${(g.y - minY) * u + (hasSide ? u / 2 : 0)}px;width:${g.w * u}px;height:${g.h * u}px">
+      ghosts += `<div class="ghost domino ${g.o}" data-arm="${k}" style="left:${(g.x - minX) * u}px;top:${(g.y - minY) * u}px;width:${g.w * u}px;height:${g.h * u}px">
         <img class="timg" src="${tileSrc(g.o, "ssss", ga, gb)}" alt="" draggable="false"></div>`;
     });
   }
