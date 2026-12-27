@@ -8,9 +8,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="طاير">
 <title>طاير — دومينو القهاوي</title>
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icons/icon-192.png">
-<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <style>
 /* ================= طاير — ستايل موبايل أولًا ================= */
 :root{
@@ -154,9 +155,11 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .host-box h3{ margin:0; font-size:14px; color:var(--muted); font-weight:600; }
 .row{ display:flex; gap:8px; align-items:center; }
 .row .seg{ flex:1; }
-.invite{ display:flex; flex-direction:column; align-items:center; gap:10px; padding:14px;
+.invite{ display:flex; flex-direction:column; align-items:center; gap:10px; padding:14px; max-width:100%; box-sizing:border-box;
   border-radius:16px; background:linear-gradient(180deg,#241a11,#1a120b); box-shadow:inset 0 0 0 1px var(--line); }
-.invite .url{ font-size:19px; font-weight:900; color:var(--gold); direction:ltr; letter-spacing:.5px; }
+.invite .url{ font-size:clamp(13px,3.6vw,19px); font-weight:900; color:var(--gold); direction:ltr;
+  letter-spacing:.5px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  text-align:center; }
 .invite .qr{ background:#fff; padding:8px; border-radius:12px; }
 .invite .qr img,.invite .qr canvas{ display:block; }
 
@@ -455,10 +458,11 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .range::-webkit-slider-thumb{ -webkit-appearance:none; width:26px; height:26px; border-radius:50%;
   background:linear-gradient(180deg,var(--gold),var(--gold2)); box-shadow:0 2px 6px #0008; cursor:pointer; }
 
-/* أزرار اللوبي ثابتة تحت الشاشة */
-#s-lobby .body{ padding-bottom:8px; }
-#l-actions{ position:sticky; bottom:0; padding:var(--s3) 0 var(--s3); margin-top:auto;
-  background:#120d08; border-top:1px solid #2a1e14; box-shadow:0 -14px 24px #120d08; }
+/* أزرار اللوبي في شريط تحت الشاشة، والمحتوى بيتزحلق لوحده من غير تراكب */
+#s-lobby .body{ padding-bottom:14px; }
+#l-actions{ flex:0 0 auto; padding:10px 16px calc(10px + env(safe-area-inset-bottom));
+  background:#120d08; border-top:1px solid #2a1e14; box-shadow:0 -10px 18px #120d08; }
+#l-actions:empty{ display:none; }
 .lobby-actions{ display:flex; flex-direction:column; gap:var(--s2); }
 
 .invite-box{ border-radius:var(--r); background:#1a130d; box-shadow:inset 0 0 0 1px var(--line); padding:var(--s2) var(--s3); }
@@ -1449,8 +1453,8 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
       <p class="hint center-text">ابعت الكود أو اللينك لأصحابك — يدخلوا بيه من موبايلاتهم</p>
       <div class="seats-list" id="l-seats"></div>
       <div class="host-box" id="l-host"></div>
-      <div id="l-actions"></div>
     </div>
+    <div id="l-actions"></div>
   </section>
 
   <div id="rotate-gate" aria-hidden="true">
@@ -3443,11 +3447,11 @@ function renderLobby(v) {
   const url = S_.netUrl || location.origin;
   $('l-host').innerHTML = `
     <details class="invite-box" ${v.you && v.you.isHost ? 'open' : ''}>
-      <summary>دعوة أصحابك — الكود والـQR</summary>
+      <summary>دعوة أصحابك — الكود واللينك</summary>
     <div class="invite">
       <div class="url">${esc(url.replace(/^https?:\/\//, ''))}</div>
       <div class="qr" id="qrbox"></div>
-      <p class="hint">افتح الكاميرا وامسح الكود، أو اكتب العنوان في المتصفح</p>
+      <p class="hint">ابعت اللينك، أو خلّي أصحابك يكتبوا العنوان في المتصفح</p>
     </div>
     </details>
     ${host ? `
@@ -3500,7 +3504,8 @@ function levelAr(l) { return l === 'easy' ? 'سهل' : l === 'hard' ? 'صعب' :
 
 let qrDone = '';
 function drawQR(text, box) {
-  if (!box || !window.qrcode) return;
+  if (!box) return;
+  if (!window.qrcode) { box.style.display = 'none'; return; }
   if (qrDone === text && box.childElementCount) return;
   try {
     const q = qrcode(0, 'M');
