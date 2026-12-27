@@ -1320,7 +1320,7 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
       <div class="hub-hero">
         <div class="hero-text">
           <b>أربعة على الطرابيزة</b>
-          <span>كل واحد على موبايله — نفس الواي فاي</span>
+          <span>كل واحد على موبايله — بالكود</span>
         </div>
         <div class="hero-dominoes" aria-hidden="true">
           <span class="mini"><i></i><i></i></span>
@@ -1411,7 +1411,7 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
         <input id="in-pw" maxlength="12" placeholder="سيبه فاضي لو مش عايزها" autocomplete="off">
       </label>
       <button class="btn primary big" id="btn-create">افتح الغرفة</button>
-      <p class="hint">الكراسي الفاضية البوت بيكمّلها لما تبدأ.</p>
+      <p class="hint">بعد ما تفتح الغرفة، ابعت الكود لأصحابك. الكرسي الفاضي تقدر تكمّله ببوت من اللوبي.</p>
     </div>
   </section>
 
@@ -1446,7 +1446,7 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
       <button class="icon-btn" data-go="rules" aria-label="القواعد">؟</button>
     </header>
     <div class="body">
-      <p class="hint center-text">قول الكود لأصحابك يدخلوا بيه من موبايلاتهم</p>
+      <p class="hint center-text">ابعت الكود أو اللينك لأصحابك — يدخلوا بيه من موبايلاتهم</p>
       <div class="seats-list" id="l-seats"></div>
       <div class="host-box" id="l-host"></div>
       <div id="l-actions"></div>
@@ -2298,10 +2298,8 @@ class RoomManager {
 
   canStart(room) {
     if (room.status !== 'lobby') return { ok: false, reason: 'اللعبة شغالة' };
-    const humans = room.seats.filter((s) => !s.empty && !s.isBot);
-    if (!humans.some((s) => s.connected)) return { ok: false, reason: 'محتاج لاعب واحد على الأقل متصل' };
-    const waiting = humans.filter((s) => s.index !== room.hostSeat && !s.ready);
-    if (waiting.length) return { ok: false, reason: `مستنيين ${waiting.map((s) => s.name).join(' و ')} يدوسوا «مستعد»` };
+    const empty = room.seats.filter((s) => s.empty).length;
+    if (empty > 0) return { ok: false, reason: `مستنيين ${empty} ${empty === 1 ? 'لاعب' : 'لاعبين'} — الكراسي لازم تتكمّل` };
     return { ok: true };
   }
 
@@ -2662,64 +2660,341 @@ function cleanName(n) {
 
 const RM = new RoomManager();
 let MY = { code: null, playerId: null };
-function fakeIo() {
+/* =====================================================================
+   الشبكة: غرف حقيقية على Firebase Realtime Database (REST + SSE)
+   المضيف هو اللي ماسك الغرفة: بيقرأ الحركات من طابور الغرفة، بيطبّقها،
+   وبيبعت لكل لاعب رؤيته هو بس (إيده هو). الباقي مش شايف غير إيده.
+   ===================================================================== */
+const NET_BASE = 'https://taer-6de5d-default-rtdb.europe-west1.firebasedatabase.app/taer';
+const netUrl = (p) => NET_BASE + p + '.json';
+
+async function netGet(p) {
+  try { const r = await fetch(netUrl(p), { cache: 'no-store' }); if (!r.ok) return null; return await r.json(); } catch (e) { return null; }
+}
+async function netPut(p, v) {
+  try { const r = await fetch(netUrl(p), { method: 'PUT', body: JSON.stringify(v) }); return r.ok; } catch (e) { return false; }
+}
+async function netPatch(p, v) {
+  try { const r = await fetch(netUrl(p), { method: 'PATCH', body: JSON.stringify(v) }); return r.ok; } catch (e) { return false; }
+}
+async function netPost(p, v) {
+  try { const r = await fetch(netUrl(p), { method: 'POST', body: JSON.stringify(v) }); if (!r.ok) return null; const d = await r.json(); return (d && d.name) || null; } catch (e) { return null; }
+}
+async function netDel(p) { try { await fetch(netUrl(p), { method: 'DELETE' }); } catch (e) {} }
+
+/* اشتراك حي (SSE) على مسار، مع إعادة اتصال تلقائي */
+function netWatch(path, onData) {
+  let es = null, cur = null, dead = false;
+  const apply = (kind, d) => {
+    if (!d) return;
+    if (d.path === '/') {
+      if (kind === 'put') cur = d.data;
+      else if (cur && d.data && typeof cur === 'object') { for (const k in d.data) cur[k] = d.data[k]; }
+      else cur = d.data;
+    } else {
+      const parts = String(d.path).split('/').filter(Boolean);
+      if (!cur || typeof cur !== 'object') cur = {};
+      let o = cur;
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!o[parts[i]] || typeof o[parts[i]] !== 'object') o[parts[i]] = {};
+        o = o[parts[i]];
+      }
+      const last = parts[parts.length - 1];
+      if (d.data === null) delete o[last]; else o[last] = d.data;
+    }
+    try { onData(cur); } catch (e) { console.error(e); }
+  };
+  const open = () => {
+    if (dead) return;
+    try {
+      es = new EventSource(netUrl(path));
+      es.addEventListener('put', (e) => { try { apply('put', JSON.parse(e.data)); } catch (err) {} });
+      es.addEventListener('patch', (e) => { try { apply('patch', JSON.parse(e.data)); } catch (err) {} });
+      es.onerror = () => { if (es) { try { es.close(); } catch (err) {} es = null; } if (!dead) setTimeout(open, 2500); };
+    } catch (e) { if (!dead) setTimeout(open, 2500); }
+  };
+  open();
+  return () => { dead = true; if (es) { try { es.close(); } catch (e) {} es = null; } };
+}
+
+const MY_PID_KEY = 'tayer.pid';
+function myPid() {
+  let p = '';
+  try { p = sessionStorage.getItem(MY_PID_KEY) || ''; } catch (e) {}
+  if (!p) {
+    p = 'p' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+    try { sessionStorage.setItem(MY_PID_KEY, p); } catch (e) {}
+  }
+  return p;
+}
+
+let SOCK = null;
+let joinPending = null;
+const NETC = { unwatchView: null, unwatchAct: null, hbTimer: null, room: null, pubSig: '', viewSig: '' };
+
+function roomSnapshot(room) {
+  const taken = room.seats.filter((s) => !s.empty).length;
+  const hostSeat = room.seats[room.hostSeat];
+  return {
+    code: room.code,
+    name: room.settings.roomName || (room.seats[0] && room.seats[0].name) || '',
+    seats: room.seatCount,
+    rounds: room.rounds,
+    status: room.status,
+    locked: !!room.settings.password,
+    visibility: room.settings.visibility,
+    hostPid: hostSeat ? hostSeat.playerId : null,
+    taken,
+    hb: Date.now(),
+    seatList: room.seats.map((s) => ({ i: s.index, pid: s.playerId || null, name: s.name || '', bot: !!s.isBot, empty: !!s.empty })),
+  };
+}
+
+async function hostPublish(room, force) {
+  if (!room) return;
+  const snap = roomSnapshot(room);
+  const sig = JSON.stringify([snap.status, snap.seatList, snap.seats, snap.locked]);
+  if (!force && sig === NETC.pubSig) return;
+  NETC.pubSig = sig;
+  netPatch('/rooms/' + room.code, { meta: snap });
+  if (snap.visibility === 'public' && snap.status === 'lobby') {
+    netPut('/lobby/' + room.code, { code: room.code, host: snap.name, taken: snap.taken, seats: snap.seats, rounds: snap.rounds, locked: snap.locked, ts: Date.now() });
+  } else {
+    netDel('/lobby/' + room.code);
+  }
+}
+
+/* المضيف: يبعت لكل لاعب رؤيته هو */
+function hostBroadcast(room) {
+  if (!room) return;
+  const patch = {};
+  let mine = null;
+  for (const s of room.seats) {
+    if (!s.playerId) continue;
+    const v = RM.viewFor(room, s.playerId);
+    patch[s.playerId] = { v };
+    if (s.playerId === MY.playerId) mine = v;
+  }
+  const sig = JSON.stringify(patch);
+  if (sig !== NETC.viewSig) {
+    NETC.viewSig = sig;
+    netPatch('/rooms/' + room.code + '/v', patch);
+    hostPublish(room);
+  }
+  if (mine && SOCK) SOCK.__fire('view', mine);
+}
+
+function hostAck(room, pid, id, res) {
+  if (!pid || !id) return;
+  netPatch('/rooms/' + room.code + '/v/' + pid + '/a', { id, ok: !!res.ok, error: res.error || null, at: Date.now() });
+}
+
+function hostWatchActions(room) {
+  if (NETC.unwatchAct) { NETC.unwatchAct(); NETC.unwatchAct = null; }
+  NETC.unwatchAct = netWatch('/rooms/' + room.code + '/act', (node) => {
+    if (!node) return;
+    for (const k of Object.keys(node)) {
+      const m = node[k];
+      if (!m || m.done || m.seen) continue;
+      m.seen = true;
+      netPatch('/rooms/' + room.code + '/act/' + k, { done: true });
+      hostHandle(room, m);
+    }
+  });
+}
+
+function hostHandle(room, m) {
+  const pid = m.pid || '';
+  let res = { ok: true };
+  try {
+    if (m.ev === 'join') {
+      const seat = RM.join(room, { name: m.payload && m.payload.name, playerId: (m.payload && m.payload.playerId) || pid, password: m.payload && m.payload.password });
+      seat.playerId = pid;
+      seat.connected = true;
+      seat.empty = false;
+      seat.isBot = false;
+    } else if (m.ev === 'action') {
+      RM.act(room, pid, m.payload || {});
+    } else if (m.ev === 'lobby') {
+      res = hostLobby(room, pid, m.payload || {});
+    }
+  } catch (e) {
+    res = { ok: false, error: e.message };
+  }
+  hostAck(room, pid, m.id, res);
+  if (m.ev === 'join' || m.ev === 'lobby' || !res.ok) hostBroadcast(room);
+}
+
+function hostLobby(room, pid, p) {
+  const me = room.seats.find((s) => s.playerId === pid);
+  const isHost = !!(me && me.index === room.hostSeat);
+  switch (p.type) {
+    case 'ready': if (me) me.ready = !me.ready; break;
+    case 'start':
+      if (!isHost) return { ok: false, error: 'المضيف بس اللي يبدأ' };
+      RM.start(room);
+      RM.scheduleBot(room);
+      break;
+    case 'addBot': {
+      if (!isHost) return { ok: false, error: 'المضيف بس' };
+      const seat = room.seats.find((s) => s.empty);
+      if (!seat) return { ok: false, error: 'مفيش كراسي فاضية' };
+      const n = room.seats.filter((s) => s.isBot).length;
+      seat.empty = false;
+      seat.isBot = true;
+      seat.connected = true;
+      seat.ready = true;
+      seat.name = BOT_NAMES[n % BOT_NAMES.length];
+      seat.level = room.settings.botLevel;
+      break;
+    }
+    case 'fillBots': if (!isHost) return { ok: false, error: 'المضيف بس' }; RM.fillBots(room); break;
+    case 'leave': RM.leave(room, pid); break;
+    case 'level': RM.setLevel(room, p.seat, p.level); break;
+    case 'seatCount': RM.setSeatCount(room, p.value); break;
+    case 'rounds': if (+p.value) { room.rounds = +p.value; room.settings.rounds = +p.value; } break;
+    case 'nextRound': RM.nextRound(room); break;
+    case 'playAgain': RM.playAgain(room); break;
+    default: break;
+  }
+  return { ok: true };
+}
+
+function hostTeardown(room) {
+  if (NETC.hbTimer) { clearInterval(NETC.hbTimer); NETC.hbTimer = null; }
+  if (NETC.unwatchAct) { NETC.unwatchAct(); NETC.unwatchAct = null; }
+  const code = room ? room.code : (MY.code || '');
+  if (code) { netDel('/rooms/' + code); netDel('/lobby/' + code); }
+  NETC.room = null;
+  NETC.pubSig = '';
+  NETC.viewSig = '';
+  MY = { code: null, playerId: null, host: false };
+}
+
+function startHeartbeat(room) {
+  if (NETC.hbTimer) clearInterval(NETC.hbTimer);
+  NETC.hbTimer = setInterval(() => {
+    if (!NETC.room || NETC.room.code !== room.code) return;
+    netPatch('/rooms/' + room.code + '/meta', { hb: Date.now() });
+    if (room.settings.visibility === 'public' && room.status === 'lobby') netPatch('/lobby/' + room.code, { ts: Date.now() });
+  }, 10000);
+}
+
+async function listRooms() {
+  const all = await netGet('/lobby');
+  if (!all) return [];
+  const now = Date.now();
+  return Object.keys(all)
+    .map((k) => all[k])
+    .filter((x) => x && x.code && now - (+x.ts || 0) < 90000)
+    .map((x) => ({ code: x.code, host: x.host || '', taken: +x.taken || 0, seats: +x.seats || 4, rounds: +x.rounds || 15, locked: !!x.locked, waiting: (+x.taken || 0) < (+x.seats || 4), full: (+x.taken || 0) >= (+x.seats || 4) }))
+    .sort((a, b) => b.taken - a.taken);
+}
+
+function realIo() {
   const handlers = {};
+  const pending = {};
   const fire = (e, d) => (handlers[e] || []).forEach((f) => f(d));
+  const resolveAck = (id, res) => { const f = pending[id]; if (f) { delete pending[id]; f(res); } };
+
+  function watchView(code, pid) {
+    if (NETC.unwatchView) { NETC.unwatchView(); NETC.unwatchView = null; }
+    NETC.unwatchView = netWatch('/rooms/' + code + '/v/' + pid, (node) => {
+      if (!node) return;
+      if (node.a && node.a.id) resolveAck(node.a.id, { ok: !!node.a.ok, error: node.a.error || undefined });
+      if (node.v) {
+        S_.view = node.v;
+        render();
+        if (joinPending) { const f = joinPending; joinPending = null; f({ ok: true, code, playerId: pid, view: node.v }); }
+      }
+    });
+  }
+
+  async function hostCreate(p) {
+    if (NETC.room) hostTeardown(NETC.room);
+    const settings = p.settings || {};
+    const room = RM.createRoom({ name: p.name, seatCount: settings.seats || p.seatCount || 4, rounds: settings.rounds || p.rounds || 15, ...settings });
+    const seat = room.seats[0];
+    seat.connected = true;
+    MY = { code: room.code, playerId: seat.playerId, host: true };
+    NETC.room = room;
+    NETC.pubSig = '';
+    NETC.viewSig = '';
+    RM.broadcast = (r) => hostBroadcast(r);
+    await netPut('/rooms/' + room.code, { meta: roomSnapshot(room) });
+    hostWatchActions(room);
+    startHeartbeat(room);
+    return { ok: true, code: room.code, playerId: seat.playerId, view: RM.viewFor(room, seat.playerId) };
+  }
+
+  async function joinRoom(p) {
+    const code = String(p.code || '').toUpperCase().trim();
+    if (code.length !== 4) return { ok: false, error: 'الكود 4 حروف' };
+    const meta = await netGet('/rooms/' + code + '/meta');
+    if (!meta) return { ok: false, error: 'مفيش غرفة بالكود ده' };
+    const pid = p.playerId || myPid();
+    if (!p.playerId && meta.status && meta.status !== 'lobby') return { ok: false, error: 'اللعبة بدأت خلاص' };
+    MY = { code, playerId: pid, host: false };
+    NETC.room = null;
+    watchView(code, pid);
+    const id = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    return await new Promise((resolve) => {
+      const fin = (r) => { if (joinPending === fin) joinPending = null; resolve(r); };
+      joinPending = fin;
+      pending[id] = (res) => { if (!res || !res.ok) fin(res || { ok: false, error: 'مقدرتش أدخل' }); };
+      setTimeout(() => fin({ ok: false, error: 'الغرفة مش بترد — جرب تاني' }), 9000);
+      netPost('/rooms/' + code + '/act', { id, ev: 'join', pid, payload: { code, name: p.name, password: p.password, playerId: p.playerId || null }, ts: Date.now() });
+    }).then((res) => {
+      if (!res.ok) { if (NETC.unwatchView) { NETC.unwatchView(); NETC.unwatchView = null; } MY = { code: null, playerId: null, host: false }; return res; }
+      return res;
+    });
+  }
+
   const sock = {
     connected: true,
     on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); },
+    close() {},
+    __fire: fire,
     emit(ev, payload, ack) {
       const done = (r) => { if (typeof ack === 'function') ack(r || { ok: false }); };
-      try {
-        const room = MY.code ? RM.get(MY.code) : null;
-        if (ev === 'create') {
-          const room2 = RM.createRoom({ name: payload.name, seatCount: payload.seatCount, rounds: payload.rounds, ...(payload.settings || {}) });
-          const seat = room2.seats[0];
-          seat.socketId = 'me'; seat.connected = true; MY = { code: room2.code, playerId: seat.playerId };
-          RM.fillBots(room2);
-          RM.broadcast = function (r) { fire('view', this.viewFor(r, MY.playerId)); };
-          return done({ ok: true, code: room2.code, playerId: seat.playerId, view: RM.viewFor(room2, seat.playerId) });
-        }
-        if (ev === 'join') {
-          const room2 = RM.get(payload.code);
-          if (!room2) return done({ ok: false, error: 'مفيش غرفة بالكود ده' });
-          const seat = RM.join(room2, { name: payload.name, playerId: payload.playerId, password: payload.password });
-          seat.socketId = 'me'; MY = { code: room2.code, playerId: seat.playerId };
-          RM.broadcast = function (r) { fire('view', this.viewFor(r, MY.playerId)); };
-          RM.scheduleBot(room2);
-          return done({ ok: true, code: room2.code, playerId: seat.playerId, view: RM.viewFor(room2, seat.playerId) });
-        }
-        if (ev === 'rooms') return done({ ok: true, rooms: RM.listPublic() });
-        if (ev === 'resync') return done({ ok: true, view: room ? RM.viewFor(room, MY.playerId) : null });
-        if (!room) return done({ ok: false, error: 'مفيش غرفة' });
-        if (ev === 'action') { RM.act(room, MY.playerId, payload); RM.broadcast(room); return done({ ok: true }); }
-        if (ev === 'lobby') {
-          const me = room.seats.find((s) => s.playerId === MY.playerId);
-          const isHost = me && me.index === room.hostSeat;
-          switch (payload.type) {
-            case 'ready': if (me) me.ready = !me.ready; break;
-            case 'start': if (!isHost) return done({ ok: false, error: 'المضيف بس' }); RM.fillBots(room); RM.start(room); RM.scheduleBot(room); break;
-            case 'leave': RM.leave(room, MY.playerId); MY = { code: null, playerId: null }; return done({ ok: true });
-            case 'addBot': RM.fillBots(room); break;
-            case 'level': RM.setLevel(room, payload.seat, payload.level); break;
-            case 'nextRound': RM.nextRound(room); break;
-            case 'playAgain': RM.playAgain(room); break;
-            case 'settings': break;
-            default: break;
+      const p = payload || {};
+      if (ev === 'rooms') { listRooms().then((rooms) => done({ ok: true, rooms })); return; }
+      if (ev === 'create') { hostCreate(p).then(done).catch((e) => done({ ok: false, error: e.message })); return; }
+      if (ev === 'join') { joinRoom(p).then(done).catch((e) => done({ ok: false, error: e.message })); return; }
+      const room = NETC.room;
+      if (!room && !MY.code) { done({ ok: false, error: 'مفيش غرفة' }); return; }
+      if (ev === 'resync') { done({ ok: true, view: room ? RM.viewFor(room, MY.playerId) : S_.view }); return; }
+      if (MY.host && room) {
+        let res = { ok: true };
+        try {
+          if (ev === 'action') RM.act(room, MY.playerId, p);
+          else if (ev === 'lobby') res = hostLobby(room, MY.playerId, p);
+          if (ev === 'lobby' && p.type === 'leave') {
+            hostTeardown(room);
+            done(res);
+            return;
           }
-          RM.broadcast(room);
-          return done({ ok: true });
+          hostBroadcast(room);
+        } catch (e) { res = { ok: false, error: e.message }; }
+        done(res);
+        return;
+      }
+      const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      pending[id] = (r) => {
+        done(r);
+        if (ev === 'lobby' && p.type === 'leave' && r && r.ok) {
+          if (NETC.unwatchView) { NETC.unwatchView(); NETC.unwatchView = null; }
+          MY = { code: null, playerId: null, host: false };
         }
-        return done({ ok: false, error: 'أمر مش معروف' });
-      } catch (e) { return done({ ok: false, error: e.message }); }
+      };
+      setTimeout(() => resolveAck(id, { ok: false, error: 'المضيف مبيردّش — جرب تاني' }), 9000);
+      netPost('/rooms/' + MY.code + '/act', { id, ev, pid: MY.playerId, payload: p, ts: Date.now() });
     },
-    close() {},
-    __fire(e, d) { fire(e, d); },
   };
-  setTimeout(() => sock.__fire('connect'), 0);
+  setTimeout(() => fire('connect'), 0);
   return sock;
 }
-window.io = () => fakeIo();
+window.io = () => (SOCK = realIo());
 
 /* =====================================================================
    طاير — عميل الويب (موبايل أولًا، RTL)
@@ -2958,7 +3233,7 @@ function inviteSheet() {
   const url = (S_.netUrl || location.origin) + '/';
   openModal(`<div class="soon-sheet">
     <h2>دعوة صاحب</h2>
-    <p>ابعت اللينك ده لأصحابك. لازم يكونوا على نفس الواي فاي.</p>
+    <p>ابعت اللينك ده لأصحابك — كل واحد يفتحه من موبايله.</p>
     <div class="invite" style="margin-bottom:12px">
       <div class="url">${esc(url.replace(/^https?:\/\//, ''))}</div>
       <div class="qr" id="qrbox2"></div>
@@ -3060,12 +3335,13 @@ async function lobby(p) { const r = await req('lobby', p); if (!r.ok) toast(r.er
 async function quickMatch() {
   const name = (S_.settings.name || '').trim();
   if (!name) { settingsSheet(); toast('اكتب اسمك الأول'); return; }
-  const r = await req('create', { name, seatCount: 4, rounds: 15 });
+  const r = await req('create', { name, seatCount: 4, rounds: 15, settings: { seats: 4, rounds: 15, visibility: 'private', turnSeconds: 20 } });
   if (!r.ok) return toast(r.error);
   S_.session = { code: r.code, playerId: r.playerId, name };
   sessionStorage.setItem('tayer.session', JSON.stringify(S_.session));
   S_.view = r.view;
   render();
+  await lobby({ type: 'fillBots' });
   await lobby({ type: 'start' });
 }
 
@@ -3146,11 +3422,11 @@ function renderLobby(v) {
 
   $('l-seats').innerHTML = v.seats.map((s) => {
     const initial = s.empty ? '?' : s.name.trim().charAt(0);
-    const status = s.empty ? 'فاضي — البوت بيكمّله'
+    const status = s.empty ? 'فاضي — مستني لاعب'
       : s.isBot ? `بوت · ${levelAr(s.level)}`
       : !s.connected ? 'قافل'
       : s.index === v.hostSeat ? 'المضيف'
-      : s.ready ? '<span class="ready-on">مستعد ✓</span>' : '<span class="ready-off">مستني</span>';
+      : '<span class="ready-on">متصل</span>';
     const dot = s.empty ? '' : (s.connected || s.isBot ? '<span class="dot-live"></span>' : '<span class="dot-off"></span>');
     return `<div class="seat-row ${s.empty ? 'empty' : ''} ${s.index === me ? 'me' : ''}">
       <div class="avatar">${s.empty ? '＋' : esc(initial)}</div>
@@ -3190,19 +3466,20 @@ function renderLobby(v) {
   `;
 
   const meSeat = v.you ? v.seats[v.you.seat] : null;
-  const readyBtn = (meSeat && !meSeat.isHost)
-    ? `<button class="btn ${meSeat.ready ? 'ghost' : 'ok'} big" id="btn-ready">${meSeat.ready ? 'إلغاء الاستعداد' : 'مستعد'}</button>`
-    : '';
+  const readyBtn = '';
+  const hasEmpty = v.seats.some((s) => s.empty);
+  const botBtn = (host && hasEmpty) ? '<button class="btn ghost big" id="btn-addbot">كمّل كرسي ببوت</button>' : '';
   const leaveBtn = '<button class="btn danger big" id="btn-leave">خروج</button>';
   const startBtn = host
     ? `<button class="btn primary big" id="btn-start" ${v.canStart && v.canStart.ok ? '' : 'disabled'}>ابدأ اللعبة</button>
        ${v.canStart && !v.canStart.ok ? `<p class="hint center-text">${esc(v.canStart.reason)}</p>` : ''}`
     : '';
-  $('l-actions').innerHTML = `<div class="lobby-actions">${startBtn}${readyBtn}${leaveBtn}</div>`;
+  $('l-actions').innerHTML = `<div class="lobby-actions">${startBtn}${botBtn}${readyBtn}${leaveBtn}</div>`;
 
   drawQR(url, $('qrbox'));
 
   if ($('btn-ready')) $('btn-ready').onclick = () => lobby({ type: 'ready' });
+  if ($('btn-addbot')) $('btn-addbot').onclick = () => lobby({ type: 'addBot' });
   if ($('btn-leave')) $('btn-leave').onclick = async () => {
     await lobby({ type: 'leave' });
     sessionStorage.removeItem('tayer.session');
