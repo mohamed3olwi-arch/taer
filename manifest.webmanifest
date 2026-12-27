@@ -1,0 +1,17 @@
+{
+  "name": "طاير — دومينو القهاوي",
+  "short_name": "طاير",
+  "description": "دومينو مصري لأربعة لاعبين — غرف بكود وكل واحد على موبايله",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#120d08",
+  "theme_color": "#120d08",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
