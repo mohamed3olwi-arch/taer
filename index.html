@@ -120,7 +120,8 @@ input::placeholder{ color:#6b5c48; font-weight:400; }
 .code-input{ text-align:center; letter-spacing:10px; font-size:26px; font-weight:900; padding-left:26px; }
 .seg{ display:flex; gap:8px; }
 .seg button{
-  flex:1; padding:12px 8px; border-radius:13px; border:0; background:var(--card);
+  flex:1 1 0%; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  padding:12px 8px; border-radius:13px; border:0; background:var(--card);
   color:var(--muted); font-weight:700; font-size:14px; box-shadow:inset 0 0 0 1px var(--line); cursor:pointer;
 }
 .seg button.on{ background:linear-gradient(180deg,var(--gold),var(--gold2)); color:#26170a; box-shadow:none; }
@@ -2827,7 +2828,7 @@ function renderLobby(v) {
     </div>
     <div class="row">
       <div class="seg" id="l-rounds">
-        <button data-v="15" class="${v.rounds === 15 ? 'on' : ''}">15 جولة</button>
+        <button data-v="15" class="${v.rounds === 15 ? 'on' : ''}">15</button>
         <button data-v="10" class="${v.rounds === 10 ? 'on' : ''}">10</button>
         <button data-v="5" class="${v.rounds === 5 ? 'on' : ''}">5</button>
       </div>
